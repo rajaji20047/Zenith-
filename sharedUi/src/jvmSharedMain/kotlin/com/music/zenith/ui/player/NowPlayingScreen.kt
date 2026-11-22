@@ -1040,6 +1040,8 @@ fun NowPlayingScreen(
     onJumpTo: (Int) -> Unit,
     onRemoveFromQueue: (Int) -> Unit,
     onMoveInQueue: (Int, Int) -> Unit,
+    /** Hold on a queue row: opens the track menu for that song at its queue index. */
+    onOpenQueueMenu: (Song, Int) -> Unit = { _, _ -> },
     /**
      * A queue row started or stopped being dragged.
      *
@@ -2592,7 +2594,8 @@ fun NowPlayingScreen(
                         PlayerScrubber(
                             shown = shown,
                             durationMs = durationMs,
-                            loading = versionAligning || audioVersionSwitching,
+                            loading = versionAligning || audioVersionSwitching ||
+                                (isLoading && !scrub.scrubbing && scrub.pendingSeek == null),
                             mixing = mixing && !scrub.scrubbing,
                             transitionWindow = transitionWindow
                                 ?.takeIf { !scrub.scrubbing && it.end > it.start }
@@ -2861,7 +2864,8 @@ fun NowPlayingScreen(
                                 PlayerScrubber(
                                     shown = shown,
                                     durationMs = durationMs,
-                                    loading = versionAligning || audioVersionSwitching,
+                                    loading = versionAligning || audioVersionSwitching ||
+                                        (isLoading && !scrub.scrubbing && scrub.pendingSeek == null),
                                     mixing = mixing && !scrub.scrubbing,
                                     transitionWindow = transitionWindow
                                         ?.takeIf { !scrub.scrubbing && it.end > it.start }
@@ -3002,6 +3006,7 @@ fun NowPlayingScreen(
                             onRemove = onRemoveFromQueue,
                             onMove = onMoveInQueue,
                             onClear = onClearQueue,
+                            onLongPress = onOpenQueueMenu,
                             onDragActiveChange = onQueueDragActiveChange,
                             shuffleEnabled = shuffleEnabled,
                             repeatMode = repeatMode,
@@ -3128,6 +3133,7 @@ fun NowPlayingScreen(
                         continuous = true,
                         driftMillis = 20_000,
                         colorFadeMillis = 3_500,
+                        matchSeam = (fullBleedArt || canvasHero) && heroMode && !lyricsOpen && !queueOpen && !queueShowing,
                         modifier = Modifier.graphicsLayer { alpha = 1f - fullArtworkBackdropAlpha },
                     )
                     // Sambungan tepi cover tetap tampil di lagu ber-canvas (canvasHero)
@@ -3150,7 +3156,10 @@ fun NowPlayingScreen(
                                 }
                             },
                             modifier = Modifier.graphicsLayer {
-                                alpha = (1f - fullArtworkBackdropAlpha) * edgeAlpha
+                                // Follows the finger while the queue sleeve is dragged;
+                                // edgeAlpha still handles the button and lyrics.
+                                alpha = (1f - fullArtworkBackdropAlpha) *
+                                    minOf(edgeAlpha, 1f - queueSlide.floatValue)
                             },
                         )
                     }
@@ -3865,7 +3874,8 @@ fun NowPlayingScreen(
                     // Both named here, so there is no frame of the switch with nothing
                     // on screen saying the player is still working.
                     val versionAligning by PlayerSettings.versionAlignmentInProgress.collectAsStateWithLifecycle()
-                    val versionSwitching = versionAligning || audioVersionSwitching
+                    val versionSwitching = versionAligning || audioVersionSwitching ||
+                        (isLoading && !scrub.scrubbing && scrub.pendingSeek == null)
                     // Height the artwork block below turns out not to need, spent by the
                     // controls at the foot of the screen. Filled in from inside the box,
                     // where the sleeve's real size is known; see [lastControlSpread].
@@ -5570,6 +5580,20 @@ Spacer(Modifier.width(12.dp))
                                 modifier = Modifier
                                     .fillMaxSize()
                                     .padding(top = HEADER_HEIGHT)
+                                    // Strip lirik mati: slotnya di deck tinggal ruang kosong,
+                                    // jadi panel queue ikut turun menutupinya (digambar di
+                                    // bawah deck) alih-alih berhenti jauh di atas scrubber.
+                                    .layout { measurable, constraints ->
+                                        if (lyricStripEnabled || !constraints.hasBoundedHeight) {
+                                            val p = measurable.measure(constraints)
+                                            return@layout layout(p.width, p.height) { p.place(0, 0) }
+                                        }
+                                        val h = constraints.maxHeight + 36.dp.roundToPx()
+                                        val placeable = measurable.measure(
+                                            constraints.copy(minHeight = h, maxHeight = h),
+                                        )
+                                        layout(placeable.width, constraints.maxHeight) { placeable.place(0, 0) }
+                                    }
                                     .offset {
                                         if (queuePanelShown) IntOffset.Zero else IntOffset(100_000, 0)
                                     }
@@ -5606,6 +5630,7 @@ Spacer(Modifier.width(12.dp))
                                     onRemove = onRemoveFromQueue,
                                     onMove = onMoveInQueue,
                                     onClear = onClearQueue,
+                                    onLongPress = onOpenQueueMenu,
                                     onScrollingChange = { queueScrolling = it },
                                     onDragActiveChange = onQueueDragActiveChange,
                                     shuffleEnabled = shuffleEnabled,
@@ -5617,6 +5642,7 @@ Spacer(Modifier.width(12.dp))
                                     collapsePlayerOnScroll = true,
                                     onRevealPlayer = { queueControlsOpen = true },
                                     onHidePlayer = { queueControlsOpen = false },
+                                    bottomFade = if (lyricStripEnabled) 28.dp else 14.dp,
                                     modifier = Modifier.weight(1f),
                                 )
                             }
