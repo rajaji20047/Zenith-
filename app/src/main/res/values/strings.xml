@@ -161,6 +161,11 @@
     <string name="source_setup_required">Tap to finish setting up</string>
     <string name="source_skipped_by_quality">Not used on %1$s · quality is set to %2$s</string>
     <string name="source_unreachable">Can’t reach it right now · %1$s</string>
+    <string name="sonora_verify">Verify Sonora</string>
+    <string name="sonora_verify_description">Sonora needs a free 6-hour pass — one quick check in your browser.</string>
+    <string name="sonora_verified_until">Sonora verified until %1$s</string>
+    <string name="sonora_verified">Sonora verified</string>
+    <string name="sonora_verification_failed">Sonora verification failed — try again from Sources</string>
     <string name="checking">Checking…</string>
     <string name="failed">Failed</string>
     <string name="widget_square_label">Now playing 2×2</string>

@@ -20,7 +20,10 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.Role
+import com.music.zenith.data.sources.addon.AddonClient
 import com.music.zenith.data.sources.addon.AddonQualityOption
+import com.music.zenith.data.sources.addon.SonoraSession
+import com.music.zenith.data.sources.addon.SonoraSession.SonoraAuthState
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -51,6 +54,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import com.music.zenith.ui.components.IosSwitch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.key
@@ -98,6 +102,10 @@ import dev.chrisbanes.haze.HazeState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 import kotlin.math.roundToInt
 
 /**
@@ -155,6 +163,10 @@ fun SourcesScreen(
     /** Last known reachability per source, filled in as the probes come back. */
     val health = remember { mutableStateMapOf<String, SourceHealth>() }
     val losslessOutput by LosslessOutput.state.collectAsStateWithLifecycle()
+
+    /** Whether Sonora holds a live pass, so its row can offer the check. */
+    val sonoraState by SonoraSession.state.collectAsStateWithLifecycle()
+    val sonoraScope = rememberCoroutineScope()
 
     // Every source that has a server to reach is probed, so an addon gets a
     // reachability line — which is the only feedback that a URL just pasted in
@@ -263,6 +275,17 @@ fun SourcesScreen(
                             // drawn from: a probe may have refreshed it since.
                             SourceRegistry.config(config.id)?.let {
                                 SourceRegistry.update(it.copy(pickedQuality = value))
+                            }
+                        },
+                        // Sonora answers through a pass, not a standing login:
+                        // its row offers the check that gets one, and says
+                        // when the pass runs out.
+                        sonoraState = if (AddonClient.isSonoraDirectUrl(config.baseUrl)) sonoraState else null,
+                        onVerifySonora = {
+                            sonoraScope.launch {
+                                SonoraSession.verificationUrl()?.let { url ->
+                                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                                }
                             }
                         },
                         // Anything the user configured is theirs to edit or
@@ -782,6 +805,10 @@ private fun SourceRow(
     onMetered: Boolean = false,
     ceiling: AudioQuality = AudioQuality.LOSSLESS,
     onPickQuality: (String) -> Unit = {},
+    /** Sonora's pass state, for the one addon that answers through one — null for every other source. */
+    sonoraState: SonoraAuthState? = null,
+    /** Opens the check that gets Sonora a pass. */
+    onVerifySonora: (() -> Unit)? = null,
     handle: (@Composable () -> Unit)? = null,
 ) {
     val dimmed = !config.enabled || skippedByQuality || awaitingOutput != null
@@ -814,7 +841,72 @@ private fun SourceRow(
                     .padding(bottom = 10.dp),
             )
         }
+        // Sonora answers through a pass, not a standing login: the row says
+        // when the check is waiting and when the pass runs out, so the
+        // listener is never left wondering why a switched-on source matches
+        // nothing.
+        if (sonoraState != null) {
+            SonoraVerifyRow(
+                state = sonoraState,
+                onVerify = { onVerifySonora?.invoke() },
+                modifier = Modifier.padding(
+                    start = ROW_INSET + 18.dp + 6.dp + ICON_SIZE + ICON_GAP,
+                    end = ROW_INSET,
+                    bottom = 10.dp,
+                ),
+            )
+        }
     }
+}
+
+/**
+ * The Sonora pass, under its row.
+ *
+ * Unverified, it is a line saying what is needed and a button opening the
+ * check in the browser. Verified, it is the pass's expiry, so the listener
+ * knows when the next check is due. The check itself lives in the browser —
+ * the page's human check and ads are not something this screen can host.
+ */
+@Composable
+private fun SonoraVerifyRow(
+    state: SonoraAuthState,
+    onVerify: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    when (state) {
+        is SonoraAuthState.Authenticated -> {
+            Text(
+                text = stringResource(R.string.sonora_verified_until, formatSonoraExpiry(state.expiresAt)),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = modifier,
+            )
+        }
+        else -> {
+            Row(
+                modifier = modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = stringResource(R.string.sonora_verify_description),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f),
+                )
+                TextButton(onClick = onVerify) {
+                    Text(stringResource(R.string.sonora_verify))
+                }
+            }
+        }
+    }
+}
+
+/** An ISO-8601 expiry as a short local date and time, or the raw text when it will not parse. */
+private fun formatSonoraExpiry(expiresAt: String): String {
+    val instant = runCatching { Instant.parse(expiresAt) }.getOrNull() ?: return expiresAt
+    return DateTimeFormatter.ofPattern("d MMM, HH:mm", Locale.getDefault())
+        .withZone(ZoneId.systemDefault())
+        .format(instant)
 }
 
 @Composable

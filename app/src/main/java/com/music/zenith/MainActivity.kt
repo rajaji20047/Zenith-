@@ -116,6 +116,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.music.zenith.auth.DiscordLoginScreen
 import com.music.zenith.auth.SpotifyLoginScreen
@@ -288,6 +289,8 @@ import com.music.zenith.ui.components.isGlassSupported
 import com.music.zenith.data.sources.SourceConfig
 import com.music.zenith.data.sources.SourceKind
 import com.music.zenith.data.sources.SourceRegistry
+import com.music.zenith.data.sources.addon.SonoraGrantLink
+import com.music.zenith.data.sources.addon.SonoraSession
 import com.music.zenith.ui.components.ListenBrainzTokenAlert
 import com.music.zenith.ui.components.MiniPlayer
 import com.music.zenith.ui.components.QueueActionNotice
@@ -662,6 +665,20 @@ class MainActivity : AppCompatActivity() {
         PlayerDeepLink.consume(intent)
         JamInviteLink.consume(intent)
         MusicLink.consume(intent)
+        // The Sonora verify page returning with a grant. Exchanged for a
+        // session here, on the activity's scope, because the grant is
+        // single-use and the check the listener just completed should not
+        // wait for the Sources screen to be opened again.
+        SonoraGrantLink.consume(intent)?.let { grant ->
+            lifecycleScope.launch {
+                val ok = runCatching { SonoraSession.exchangeGrant(grant) }.getOrDefault(false)
+                Toast.makeText(
+                    applicationContext,
+                    if (ok) getString(R.string.sonora_verified) else getString(R.string.sonora_verification_failed),
+                    Toast.LENGTH_SHORT,
+                ).show()
+            }
+        }
     }
 }
 

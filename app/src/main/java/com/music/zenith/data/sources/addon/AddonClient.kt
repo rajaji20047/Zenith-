@@ -58,6 +58,19 @@ class AddonClient(rawBaseUrl: String, private val pickedQuality: String? = null)
     private val monoDirect: Boolean = isMonoDirectUrl(baseUrl)
 
     /**
+     * Whether this client answers locally for Sonora instead of over the
+     * network.
+     *
+     * True only for a Sonora address — see [isSonoraDirectUrl]. The registry
+     * it names lists a JavaScript extension for another app's runtime, behind
+     * an access pass, so there is no addon server to speak to; the gateway it
+     * fronts is answered here instead, through the signed session in
+     * [SonoraSession]. The manifest, the search rows and the stream answers
+     * are the same shapes the remote protocol would have returned.
+     */
+    private val sonoraDirect: Boolean = isSonoraDirectUrl(baseUrl)
+
+    /**
      * Search results remembered briefly (id -> durationMs), so [monoStream]
      * can measure a file's real bitrate from its HEAD Content-Length. The
      * eldest entry goes when it fills; losing one only costs the measured
@@ -107,7 +120,9 @@ class AddonClient(rawBaseUrl: String, private val pickedQuality: String? = null)
      * being accepted and then silently returning nothing on every track.
      */
     suspend fun manifest(): Result<AddonManifest> =
-        if (monoDirect) Result.success(MONO_MANIFEST) else manifests.get(
+        if (monoDirect) Result.success(MONO_MANIFEST)
+        else if (sonoraDirect) Result.success(SONORA_MANIFEST)
+        else manifests.get(
         key = baseUrl,
         describe = { "▶ addon manifest(${redact(baseUrl)})" },
     ) {
@@ -146,6 +161,7 @@ class AddonClient(rawBaseUrl: String, private val pickedQuality: String? = null)
      */
     suspend fun probeSearch(): Result<Int> =
         if (monoDirect) monoSearch(PROBE_QUERY).map { it.tracks.size }
+        else if (sonoraDirect) sonoraSearch(PROBE_QUERY).map { it.tracks.size }
         else fetch<AddonSearchResponse>(endpoint(listOf("search"), mapOf("q" to PROBE_QUERY)))
             .map { it.tracks.size }
 
@@ -168,6 +184,16 @@ class AddonClient(rawBaseUrl: String, private val pickedQuality: String? = null)
                 key = keyOf(trimmed, params.toString()),
                 describe = { "▶ mono search q=\"$trimmed\" tier=$tier" },
             ) { monoSearch(trimmed) }.map { it.tracks }
+        }
+        if (sonoraDirect) {
+            return searches.get(
+                // The session epoch is in the key because it is in the
+                // answer: a search from before the check is not the same
+                // question as one after it, and a stale empty answer must
+                // not outlive the pass that makes it answerable.
+                key = keyOf(trimmed, params.toString(), SonoraSession.epoch.toString()),
+                describe = { "▶ sonora search q=\"$trimmed\" tier=$tier" },
+            ) { sonoraSearch(trimmed) }.map { it.tracks }
         }
         return searches.get(
             // The parameters are in the key because they are in the request:
@@ -203,6 +229,12 @@ class AddonClient(rawBaseUrl: String, private val pickedQuality: String? = null)
                 key = keyOf(trackId, params.toString()),
                 describe = { "▶ mono stream id=$trackId tier=$tier" },
             ) { monoStream(trackId) }
+        }
+        if (sonoraDirect) {
+            return streams.get(
+                key = keyOf(trackId, params.toString(), SonoraSession.epoch.toString()),
+                describe = { "▶ sonora stream id=$trackId tier=$tier" },
+            ) { sonoraStream(trackId, params[QUALITY_KEY] ?: SONORA_DEFAULT_QUALITY) }
         }
         return streams.get(
             key = keyOf(trackId, params.toString()),
@@ -524,6 +556,275 @@ class AddonClient(rawBaseUrl: String, private val pickedQuality: String? = null)
         monoDurations[id] = durationMs
     }
 
+    // ── Sonora direct ───────────────────────────────────────────────────
+    //
+    // The Sonora registry is not an addon server: it lists one JavaScript
+    // extension for another app's runtime, behind an access pass the gateway
+    // only hands out after a human check. The catalogue behind that gateway
+    // is real, though, and its search and stream answers are the same shapes
+    // this protocol already reads — so this mode asks the gateway directly,
+    // through the signed session in [SonoraSession], instead of asking a
+    // registry that has nothing to say.
+    //
+    // The one difference from Mono is the session: a search or stream without
+    // a live pass throws [SonoraSession.SonoraNeedsVerification] rather than
+    // returning empty. The callers above read that as a failure, not a miss —
+    // the addon stays switched on and the Sources screen is what tells the
+    // listener the check is waiting, through [SonoraSession.state].
+
+    /**
+     * Tracks the Sonora gateway holds for [query], in addon rows.
+     *
+     * The gateway answers `{tracks: [...]}`; a row that carries no id is
+     * dropped. The duration is in seconds upstream and seconds in the row —
+     * the extension the gateway was written for converts it to milliseconds
+     * itself, which is the tell that the seconds here are already the
+     * protocol's unit. A catalogue that does not answer, or answers with
+     * something unreadable, is a transient failure, retried like the generic
+     * transport. Each track is decoded on its own, so one malformed row
+     * cannot cost the whole search its results.
+     */
+    private suspend fun sonoraSearch(query: String): Result<AddonSearchResponse> =
+        withContext(Dispatchers.IO) {
+            val url = SONORA_BASE.toHttpUrlOrNull()?.newBuilder()
+                ?.addPathSegment("lossless")
+                ?.addPathSegment("search")
+                ?.addQueryParameter("q", query)
+                ?.addQueryParameter("limit", SONORA_SEARCH_LIMIT.toString())
+                ?.build()
+                ?: return@withContext Result.failure(
+                    AddonException("Sonora catalogue address is not usable"),
+                )
+            val path = url.encodedPath + (url.encodedQuery?.let { "?$it" } ?: "")
+            var attempt = 0
+            while (true) {
+                (quietUntilMs - System.currentTimeMillis()).takeIf { it > 0 }?.let { delay(it) }
+                val result = try {
+                    SonoraSession.signedGet(path)
+                } catch (failure: CancellationException) {
+                    throw failure
+                } catch (failure: SonoraSession.SonoraNeedsVerification) {
+                    // The check is waiting; asking again would only ask for
+                    // the same challenge. The state flow carries its URL.
+                    throw failure
+                } catch (failure: Exception) {
+                    if (attempt >= MAX_RETRIES) {
+                        return@withContext Result.failure(
+                            AddonUnavailable("Sonora catalogue unreachable: ${failure.message}"),
+                        )
+                    }
+                    delay(retryAfterMs(null, attempt))
+                    attempt++
+                    continue
+                }
+                when (result) {
+                    is SonoraSession.SignedResult.Ok ->
+                        return@withContext sonoraRows(result.body)
+                            .map { AddonSearchResponse(it) }
+                    is SonoraSession.SignedResult.Http -> when {
+                        result.code == 404 ->
+                            return@withContext Result.failure(AddonNotFound())
+                        result.code == 429 || result.code >= 500 -> {
+                            if (attempt >= MAX_RETRIES) {
+                                return@withContext Result.failure(
+                                    AddonUnavailable("Sonora catalogue answered HTTP ${result.code}"),
+                                )
+                            }
+                            quietUntilMs = System.currentTimeMillis() + retryAfterMs(result.retryAfter, attempt)
+                            attempt++
+                            continue
+                        }
+                        else -> return@withContext Result.failure(
+                            AddonUnavailable("Sonora catalogue answered HTTP ${result.code}"),
+                        )
+                    }
+                }
+            }
+            // Unreachable: every path out of the loop returns.
+            @Suppress("UNREACHABLE_CODE")
+            Result.failure(AddonException("unreachable"))
+        }
+
+    /**
+     * The addon rows in a gateway search answer, decoded one track at a time.
+     *
+     * The top level is `{tracks: [...]}` — a bare array is accepted too, for
+     * a host that answers with one. The artist may arrive as one string or
+     * as the array Mono's catalogue sends; the duration may arrive in seconds
+     * or, failing that, in milliseconds under its own key.
+     */
+    private fun sonoraRows(payload: String): Result<List<AddonTrack>> {
+        val root = runCatching { json.parseToJsonElement(payload) }.getOrNull()
+            ?: return Result.failure(AddonUnavailable("Sonora catalogue returned bad JSON"))
+        val elements = when (root) {
+            is JsonObject -> root["tracks"] as? JsonArray
+            is JsonArray -> root
+            else -> null
+        } ?: return Result.failure(AddonUnavailable("Sonora catalogue returned bad JSON"))
+        val tracks = elements.mapNotNull { element ->
+            val track = runCatching {
+                // No reified overload here in this kotlinx version — the
+                // explicit serializer is the call that resolves.
+                json.decodeFromJsonElement(SonoraUpstreamTrack.serializer(), element)
+            }.getOrNull() ?: return@mapNotNull null
+            val id = (track.id as? JsonPrimitive)?.content?.takeIf { it.isNotBlank() }
+                ?: return@mapNotNull null
+            if ((track.playable as? JsonPrimitive)?.content == "false") {
+                return@mapNotNull null
+            }
+            val artists = (track.artist as? JsonPrimitive)?.content?.takeIf { it.isNotBlank() }
+                ?.let { listOf(it) }
+                ?: (track.artistNames as? JsonArray)
+                    ?.mapNotNull { (it as? JsonPrimitive)?.content }
+                    .orEmpty()
+            val durationSec = (track.duration as? JsonPrimitive)?.content
+                ?.toDoubleOrNull()?.takeIf { it > 0 }
+                ?: (track.durationMs as? JsonPrimitive)?.content
+                    ?.toDoubleOrNull()?.takeIf { it > 0 }?.div(1000.0)
+            AddonTrack(
+                id = id,
+                title = track.title,
+                artist = artists.joinToString(", "),
+                album = track.album ?: track.albumName ?: "",
+                duration = durationSec,
+                artworkURL = track.artworkURL ?: track.artwork ?: track.coverUrl,
+                format = track.format ?: "flac",
+                audioQuality = track.audioQuality ?: "LOSSLESS",
+            )
+        }
+        return Result.success(tracks)
+    }
+
+    /**
+     * A playable URL for one of the Sonora gateway's own track ids.
+     *
+     * The gateway answers the stream with the file URL and the figures to
+     * describe it — bit depth, sample rate, bitrate — and any headers the
+     * file fetch must carry, which travel on the answer the way the protocol
+     * already carries them for other addons. A file below the lossless floor
+     * is a transcode in a FLAC container and is refused as a miss, exactly
+     * as Mono refuses one. A 200 with an error and no URL is the gateway
+     * saying so in its own words, and those words are the failure rather
+     * than a silent miss.
+     */
+    private suspend fun sonoraStream(trackId: String, quality: String): Result<AddonStream> =
+        withContext(Dispatchers.IO) {
+            if (trackId.isBlank()) {
+                return@withContext Result.failure(AddonNotFound())
+            }
+            val url = SONORA_BASE.toHttpUrlOrNull()?.newBuilder()
+                ?.addPathSegment("lossless")
+                ?.addPathSegment("stream")
+                ?.addPathSegment(trackId)
+                ?.addQueryParameter("quality", quality)
+                ?.build()
+                ?: return@withContext Result.failure(
+                    AddonException("Sonora catalogue address is not usable"),
+                )
+            val path = url.encodedPath + (url.encodedQuery?.let { "?$it" } ?: "")
+            var attempt = 0
+            while (true) {
+                (quietUntilMs - System.currentTimeMillis()).takeIf { it > 0 }?.let { delay(it) }
+                val result = try {
+                    SonoraSession.signedGet(path)
+                } catch (failure: CancellationException) {
+                    throw failure
+                } catch (failure: SonoraSession.SonoraNeedsVerification) {
+                    throw failure
+                } catch (failure: Exception) {
+                    if (attempt >= MAX_RETRIES) {
+                        return@withContext Result.failure(
+                            AddonUnavailable("Sonora catalogue unreachable: ${failure.message}"),
+                        )
+                    }
+                    delay(retryAfterMs(null, attempt))
+                    attempt++
+                    continue
+                }
+                when (result) {
+                    is SonoraSession.SignedResult.Ok ->
+                        return@withContext sonoraStreamAnswer(result.body, quality)
+                    is SonoraSession.SignedResult.Http -> when {
+                        result.code == 404 ->
+                            return@withContext Result.failure(AddonNotFound())
+                        result.code == 429 || result.code >= 500 -> {
+                            if (attempt >= MAX_RETRIES) {
+                                return@withContext Result.failure(
+                                    AddonUnavailable("Sonora catalogue answered HTTP ${result.code}"),
+                                )
+                            }
+                            quietUntilMs = System.currentTimeMillis() + retryAfterMs(result.retryAfter, attempt)
+                            attempt++
+                            continue
+                        }
+                        else -> return@withContext Result.failure(
+                            AddonUnavailable("Sonora catalogue answered HTTP ${result.code}"),
+                        )
+                    }
+                }
+            }
+            // Unreachable: every path out of the loop returns.
+            @Suppress("UNREACHABLE_CODE")
+            Result.failure(AddonException("unreachable"))
+        }
+
+    private fun sonoraStreamAnswer(payload: String, quality: String): Result<AddonStream> {
+        val stream = runCatching {
+            json.decodeFromString<SonoraUpstreamStream>(payload)
+        }.getOrNull() ?: return Result.failure(
+            AddonUnavailable("Sonora catalogue returned bad JSON"),
+        )
+        val fileUrl = stream.url.takeIf { it.isNotBlank() }
+            ?: return if (!stream.error.isNullOrBlank()) {
+                Result.failure(AddonException(stream.error))
+            } else {
+                Result.failure(AddonNotFound())
+            }
+        val answer = AddonStream(
+            url = fileUrl,
+            format = "flac",
+            quality = "FLAC · Lossless",
+            audioQuality = quality,
+            codec = "flac",
+            container = "flac",
+            manifest = "none",
+            mimeType = "audio/flac",
+            encrypted = JsonPrimitive(false),
+            bitrate = stream.bitrate,
+            bitDepth = stream.bitDepth,
+            sampleRate = stream.sampleRate,
+            headers = stream.headers,
+        )
+        val kbps = answer.kbps
+        if (kbps != null && kbps < SONORA_MIN_KBPS) {
+            return Result.failure(AddonNotFound())
+        }
+        return Result.success(
+            answer.copy(
+                quality = sonoraQualityLabel(stream.bitDepth, stream.sampleRate, kbps),
+            ),
+        )
+    }
+
+    /**
+     * The quality label for a stream the gateway described.
+     *
+     * Bit depth and sample rate, when the gateway stated them, say it
+     * directly; a measured bitrate falls back to the same lines Mono judges
+     * a file against; unmeasured, it is lossless and nothing more specific
+     * is claimed.
+     */
+    private fun sonoraQualityLabel(bitDepth: Double?, sampleRate: Double?, kbps: Int?): String {
+        val bits = bitDepth?.takeIf { it > 0 }?.toInt()
+        val rateKhz = sampleRate?.takeIf { it > 0 }?.let { if (it < 1000) it else it / 1000.0 }
+        if (bits != null && rateKhz != null) {
+            val rateText = if (rateKhz == rateKhz.toInt().toDouble()) "${rateKhz.toInt()}" else "$rateKhz"
+            return "FLAC · $bits-bit · $rateText kHz"
+        }
+        if (kbps != null) return monoQualityLabel(kbps)
+        return "FLAC · Lossless"
+    }
+
     // ── Settings passthrough ──────────────────────────────────────────────
 
     /**
@@ -821,6 +1122,64 @@ class AddonClient(rawBaseUrl: String, private val pickedQuality: String? = null)
             ),
         )
 
+        /**
+         * The Sonora registry, and the hosts it lives on.
+         *
+         * The registry itself is a list of one JavaScript extension for
+         * another app's runtime, behind an access pass — not an addon — so no
+         * fetch of it could ever settle as one. This fork answers any address
+         * on those hosts locally instead ([sonoraDirect]), serving the
+         * catalogue the registry names from the gateway it fronts. Matching
+         * the hosts rather than the one registry path covers the link as
+         * pasted, the bare host, and the extension file itself.
+         */
+        const val SONORA_API_HOST = "api.sonora.shehriyar.ink"
+        const val SONORA_PORTAL_HOST = "sonora.shehriyar.ink"
+
+        /** Whether [raw] names the Sonora registry, in whatever form it was pasted. */
+        fun isSonoraDirectUrl(raw: String): Boolean {
+            val url = normalizeBase(raw.trim()).toHttpUrlOrNull() ?: return false
+            return url.host == SONORA_API_HOST || url.host == SONORA_PORTAL_HOST
+        }
+
+        /**
+         * The manifest the Sonora link is answered with.
+         *
+         * The same shape the extension's own registry publishes, so a source
+         * added from that link is the same addon by id, name and quality
+         * options — only where the answers come from differs. The options are
+         * listed lossless-first on purpose: the tier negotiation sends the
+         * first option when the listener has picked nothing, and the
+         * extension's own default is Lossless, not Hi-Res.
+         */
+        val SONORA_MANIFEST = AddonManifest(
+            id = "zenith-sonora-lossless",
+            name = "Sonora",
+            version = "2.0.0",
+            resources = listOf("search", "stream"),
+            settings = listOf(
+                AddonSetting(
+                    key = QUALITY_KEY,
+                    default = JsonPrimitive("LOSSLESS"),
+                    options = listOf(
+                        AddonSettingOption(JsonPrimitive("LOSSLESS"), JsonPrimitive("Lossless FLAC")),
+                        AddonSettingOption(JsonPrimitive("HI_RES_LOSSLESS"), JsonPrimitive("Hi-Res FLAC")),
+                    ),
+                ),
+            ),
+        )
+
+        /** The gateway Sonora's extension declares, reached from the phone with a signed session. */
+        private const val SONORA_BASE = "https://api.sonora.shehriyar.ink"
+
+        private const val SONORA_SEARCH_LIMIT = 25
+
+        /** The quality sent when the listener picked nothing and the manifest says nothing. */
+        private const val SONORA_DEFAULT_QUALITY = "LOSSLESS"
+
+        /** Below this a "FLAC" is a transcode in a lossless container, and is refused — the same floor as Mono. */
+        private const val SONORA_MIN_KBPS = 300
+
         /** The direct-FLAC catalogue, reached from the phone with no key and no account. */
         private const val MONO_UPSTREAM = "https://tracks.monochrome.st"
 
@@ -1004,4 +1363,47 @@ private data class MonoUpstreamTrack(
     @SerialName("duration") val duration: JsonElement? = null,
     @SerialName("artwork") val artwork: String? = null,
     @SerialName("playable") val playable: JsonElement? = null,
+)
+
+/**
+ * The Sonora gateway's own shapes, as [AddonClient.sonoraSearch] and
+ * [AddonClient.sonoraStream] read them.
+ *
+ * Kept separate from the addon protocol's shapes above: these are what the
+ * gateway sends, and the mapping into addon rows is the client's job. The
+ * loosely-typed fields are deliberate — `id`, `duration` and `artist`
+ * arrive in more than one spelling across the gateway's answers, and a row
+ * that costs the whole search to parse is a row that should have been
+ * skipped instead.
+ */
+@Serializable
+private data class SonoraUpstreamTrack(
+    @SerialName("id") val id: JsonElement? = null,
+    @SerialName("title") val title: String = "",
+    @SerialName("artist") val artist: JsonElement? = null,
+    @SerialName("artistNames") val artistNames: JsonElement? = null,
+    @SerialName("album") val album: String? = null,
+    @SerialName("album_name") val albumName: String? = null,
+    /** Seconds upstream; seconds in the addon row. */
+    @SerialName("duration") val duration: JsonElement? = null,
+    /** Milliseconds, when the gateway sends that instead. */
+    @SerialName("duration_ms") val durationMs: JsonElement? = null,
+    @SerialName("artworkURL") val artworkURL: String? = null,
+    @SerialName("artwork") val artwork: String? = null,
+    @SerialName("cover_url") val coverUrl: String? = null,
+    @SerialName("audioQuality") val audioQuality: String? = null,
+    @SerialName("format") val format: String? = null,
+    @SerialName("playable") val playable: JsonElement? = null,
+)
+
+@Serializable
+private data class SonoraUpstreamStream(
+    @SerialName("url") val url: String = "",
+    /** Headers the file fetch must carry, when the gateway bound its URL to them. */
+    @SerialName("headers") val headers: JsonElement? = null,
+    @SerialName("format") val format: String? = null,
+    @SerialName("bitDepth") val bitDepth: Double? = null,
+    @SerialName("sampleRate") val sampleRate: Double? = null,
+    @SerialName("bitrate") val bitrate: Double? = null,
+    @SerialName("error") val error: String? = null,
 )

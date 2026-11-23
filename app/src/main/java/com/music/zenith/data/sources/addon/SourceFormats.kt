@@ -97,6 +97,22 @@ object SourceFormats {
             )
         }
 
+        // The Sonora registry is not an addon either: it lists a JavaScript
+        // extension for another app's runtime, behind an access pass, so no
+        // fetch here could ever settle it either — the registry JSON would
+        // only read as "That JSON lists extensions". This fork answers it
+        // locally instead — see [AddonClient.isSonoraDirectUrl] and the
+        // Sonora direct mode there — so pasting that link adds a working
+        // Hi-Res source rather than a refusal.
+        if (AddonClient.isSonoraDirectUrl(url)) {
+            return@withContext Result.success(
+                DetectedFormat.Addon(
+                    manifest = AddonClient.SONORA_MANIFEST,
+                    baseUrl = AddonClient.normalizeBase(url),
+                ),
+            )
+        }
+
         val base = AddonClient.normalizeBase(url)
         val isDocument = url.substringBefore('?').endsWith(".json", ignoreCase = true)
         val attempts = if (isDocument) {

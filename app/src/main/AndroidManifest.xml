@@ -241,6 +241,23 @@
             </intent-filter>
 
             <!--
+              The Sonora access pass returns here. The verify page redirects
+              to mornye://session-grant?grant=... once the check is done, and
+              this app exchanges that grant for a session. The scheme is the
+              gateway's, not this app's — the bootstrap answer builds it — so
+              if the Mornye app is also installed the system asks which app
+              should take it. See [SonoraGrantLink].
+            -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data
+                    android:scheme="mornye"
+                    android:host="session-grant" />
+            </intent-filter>
+
+            <!--
               Share → Zenith, from YT Music's own share sheet or from
               anywhere a link can be sent. The text is whatever the sending app
               wrote around the URL, so the URL is picked out of it rather than

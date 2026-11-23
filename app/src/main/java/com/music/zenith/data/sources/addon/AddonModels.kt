@@ -4,6 +4,7 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 
@@ -289,6 +290,13 @@ data class AddonStream(
     @SerialName("audioMode") val audioMode: String? = null,
     @SerialName("audioModes") val audioModes: List<String> = emptyList(),
     /**
+     * Headers the file fetch must carry, when the addon bound its URL to
+     * them. Sonora's stream answers carry them; other addons send none, and
+     * an addon sending something that is not a string-to-string object
+     * loses only the headers, not the stream — see [headerMap].
+     */
+    @SerialName("headers") val headers: JsonElement? = null,
+    /**
      * Why there is no [url], when the addon bothered to say.
      *
      * Not in the spec, which has an addon answer a failure with a status code.
@@ -425,6 +433,15 @@ data class AddonStream(
         get() = ATMOS_HINT.containsMatchIn(
             "$qualityText ${audioMode.orEmpty()} ${audioModes.joinToString(" ")} ${statedCodec.orEmpty()}",
         )
+
+    /** The fetch headers the addon bound its URL to, as string pairs; anything else is ignored. */
+    val headerMap: Map<String, String>
+        get() = (headers as? JsonObject)?.entries
+            ?.mapNotNull { (name, value) ->
+                (value as? JsonPrimitive)?.content?.let { name to it }
+            }
+            ?.toMap()
+            .orEmpty()
 
     companion object {
         const val HLS = "hls"

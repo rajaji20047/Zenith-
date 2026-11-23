@@ -38,6 +38,7 @@ import com.music.zenith.data.scrobbling.LastFM
 import com.music.zenith.data.settings.AppSettings
 import com.music.zenith.data.settings.SearchHistory
 import com.music.zenith.data.sources.SourceRegistry
+import com.music.zenith.data.sources.addon.SonoraSession
 import com.music.zenith.data.stats.ArtistFacts
 import com.music.zenith.data.stats.ListeningStats
 import com.music.zenith.download.Downloads
@@ -58,6 +59,7 @@ class ZenithApplication : Application(), SingletonImageLoader.Factory, Configura
     @kotlin.OptIn(ExperimentalComposeUiApi::class)
     override fun onCreate() {
         super.onCreate()
+        SonoraSession.init(filesDir)
         AppIcon.repairLauncher(this)
         // The player is drawn by the shared UI module; this is what it reads
         // underneath — settings, the Canvas decoder, outputs, the party.

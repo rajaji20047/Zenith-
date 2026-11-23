@@ -359,6 +359,7 @@ class AddonSource(
         return SourceStream(
             url = url,
             format = format,
+            headers = answer.headerMap,
             durationSec = rows[trackId]?.durationSec,
         )
     }
