@@ -19,6 +19,7 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
+import com.music.zenith.ui.components.GLASS_JELLY_PRESS_WIDE
 import com.music.zenith.ui.components.glassJelly
 import com.music.zenith.ui.components.liquidGlassRim
 import com.music.zenith.ui.components.continuous
@@ -144,6 +145,7 @@ import coil3.compose.LocalPlatformContext
 import coil3.compose.AsyncImagePainter
 import coil3.request.ImageRequest
 import coil3.request.transformations
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import kotlinx.coroutines.delay
 import androidx.compose.ui.layout.layout
@@ -159,6 +161,10 @@ import com.music.zenith.ui.components.CoverPlaceholder
 import com.music.zenith.data.canvas.AppleArtistArt
 import com.music.zenith.data.DebugLog as Log
 import com.music.zenith.data.canvas.AppleAlbumInfoRepository
+import com.music.zenith.data.canvas.audioQualityLabel
+import com.music.zenith.sharedui.resources.Res as SharedRes
+import com.music.zenith.sharedui.resources.ic_lossless
+import org.jetbrains.compose.resources.painterResource
 import com.music.zenith.data.canvas.AppleArtistArtRepository
 import com.music.zenith.data.canvas.releaseDateText
 import com.music.zenith.data.canvas.appleCatalogue
@@ -173,6 +179,7 @@ import com.music.zenith.data.model.DetailPage
 import com.music.zenith.data.model.CARD_ART_PX
 import com.music.zenith.data.model.HEADER_ART_PX
 import com.music.zenith.data.model.ROW_ART_PX
+import com.music.zenith.data.model.popularTrackIds
 import com.music.zenith.data.model.HomeShelf
 import com.music.zenith.data.model.ShelfItem
 import com.music.zenith.data.settings.SongSort
@@ -332,6 +339,8 @@ fun DetailScreen(
     onSongClick: (List<Song>, Int) -> Unit,
     onSongLongPress: (Song) -> Unit,
     onSongSwipe: (Song) -> Unit,
+    /** The Play button: the songs from the top, in order. */
+    onPlay: (List<Song>) -> Unit,
     onShuffle: (List<Song>) -> Unit,
     onSectionItemClick: (ShelfItem) -> Unit,
     onArtistClick: (String, String) -> Unit,
@@ -412,6 +421,10 @@ fun DetailScreen(
     val originalTrackNumbers = remember(rawSongs) {
         val byTag = rawSongs.useTrackTags()
         rawSongs.withIndex().associate { (i, s) -> s.videoId to ((if (byTag) s.trackNumber else null) ?: (i + 1)) }
+    }
+    // Lagu paling populer di album ini (jumlah putar tertinggi), ditandai titik kecil.
+    val popularIds = remember(rawSongs, page.type) {
+        if (page.type == BrowseType.ALBUM) rawSongs.popularTrackIds() else emptySet()
     }
     val isArtist = page.type == BrowseType.ARTIST
     // Whether the top release card's album is already saved isn't on the shelf
@@ -521,7 +534,7 @@ fun DetailScreen(
     // Albums only: a playlist's artwork is a collage and an artist page's is a
     // photograph, and neither is something a label publishes a canvas for.
     val canvasEnabled by AppSettings.animatedCanvas.collectAsStateWithLifecycle()
-    val prioritizeSpotifyCanvas by AppSettings.prioritizeSpotifyCanvas.collectAsStateWithLifecycle()
+    val canvasProviderOrder by AppSettings.canvasProviderOrder.collectAsStateWithLifecycle()
     // The credit line the header shows is the artist as far as the catalogue
     // services are concerned. A browse card's subtitle sometimes omits it, in
     // which case the tracks themselves know who it is.
@@ -531,7 +544,7 @@ fun DetailScreen(
     var canvas by remember(page.browseId) {
         mutableStateOf<CanvasArtwork?>(coverFlightClip(page.browseId)?.takeIf { canvasEnabled })
     }
-    LaunchedEffect(page.browseId, page.title, credit, canvasEnabled, prioritizeSpotifyCanvas) {
+    LaunchedEffect(page.browseId, page.title, credit, canvasEnabled, canvasProviderOrder) {
         // An artist's clip is set below, by the lookup that finds it.
         if (isArtist) return@LaunchedEffect
         if (!canvasEnabled || page.type != BrowseType.ALBUM) {
@@ -667,9 +680,10 @@ fun DetailScreen(
                         heroHeight = artHeight * 0.92f,
                         pull = { (listOverscroll as? PullDownOverscrollEffect)?.pullDownPx ?: 0f },
                         albumGenre = albumInfo?.genre,
+                        albumQuality = albumInfo?.audioQualityLabel(),
                         canvas = canvas,
                         songs = songs,
-                        onPlay = { onSongClick(songs, 0) },
+                        onPlay = { onPlay(songs) },
                         onShuffle = { onShuffle(songs) },
                         // A folder's credit says where its tracks live, not who made them.
                         onArtistClick = onArtistClick.takeIf { folder == null },
@@ -700,7 +714,7 @@ fun DetailScreen(
                 item(key = "actions") {
                     Column(arriveFade()) {
                     ActionRow(
-                        onPlay = { onSongClick(songs, 0) },
+                        onPlay = { onPlay(songs) },
                         onShuffle = { onShuffle(songs) },
                         subscription = page.subscription?.takeIf { onToggleSubscription != null },
                         onToggleSubscription = onToggleSubscription,
@@ -879,6 +893,7 @@ fun DetailScreen(
                             // The track's place on the release, not its place in
                             // what the filter — or a sort — left standing.
                             trackNumber = originalTrackNumbers[song.videoId].takeIf { numbered },
+                            popular = numbered && song.videoId in popularIds,
                             subtitleColor = palette.onBackgroundVariant,
                             // Apple Music: no artist line when it is the album's own
                             // artist, and no per-row duration on an album.
@@ -1039,16 +1054,17 @@ private fun ReleaseHeader(
     heroHeight: Dp = sleeveSize * 1.2f,
     /** Genre yang Apple catat untuk album ini; tampil menggantikan label "Album". */
     albumGenre: String? = null,
+    /** "Hi-Res Lossless" / "Lossless" dari katalog Apple, setelah tahun di baris info. */
+    albumQuality: String? = null,
     /** How far the list is pulled past its top right now, in px; the hero zooms by it. */
     pull: () -> Float = { 0f },
 ) {
     val (credit, listMeta) = page.headerLines(songs.size, songs.playtime())
     // Apple Music: "Jazz • 2023". Jumlah lagu dan durasi pindah ke kaki halaman.
-    val meta = if (page.type == BrowseType.ALBUM && !page.browseId.startsWith("local:")) {
-        page.albumMeta(albumGenre)
-    } else {
-        listMeta
-    }
+    val isCatalogAlbum = page.type == BrowseType.ALBUM && !page.browseId.startsWith("local:")
+    // Kualitas dipisah dari teks meta supaya bisa diberi icon sendiri.
+    val albumQualityShown = albumQuality.takeIf { isCatalogAlbum }
+    val meta = if (isCatalogAlbum) page.albumMeta(albumGenre) else listMeta
     // Liked Music dan Most Played tidak memakai sleeve berbingkai: seninya full-bleed.
     val albumHero = page.isAlbumHero()
     val mixHero = page.isMixHero()
@@ -1229,7 +1245,7 @@ private fun ReleaseHeader(
                     fontWeight = FontWeight.Normal,
                     fontSize = 19.sp,
                 ),
-                color = palette.onBackgroundVariant,
+                color = palette.onBackground,
                 textAlign = TextAlign.Center,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -1247,17 +1263,41 @@ private fun ReleaseHeader(
                     },
             )
         }
-        if (meta.isNotBlank()) {
+        if (meta.isNotBlank() || albumQualityShown != null) {
             Spacer(Modifier.height(4.dp))
-            Text(
-                text = meta,
-                style = MaterialTheme.typography.labelMedium,
-                color = palette.onBackgroundVariant,
-                textAlign = TextAlign.Center,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+            Row(
                 modifier = Modifier.flightReveal(240, afterFlight = page.covers.isNotEmpty()).padding(horizontal = HEADER_GUTTER),
-            )
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                val metaStyle = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Light)
+                if (meta.isNotBlank()) {
+                    Text(
+                        text = if (albumQualityShown != null) "$meta • " else meta,
+                        style = metaStyle,
+                        color = palette.onBackgroundVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                }
+                if (albumQualityShown != null) {
+                    // Gelombang lossless yang sama dengan badge di player.
+                    Icon(
+                        painter = painterResource(SharedRes.drawable.ic_lossless),
+                        contentDescription = null,
+                        tint = palette.onBackgroundVariant,
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        text = albumQualityShown,
+                        style = metaStyle,
+                        color = palette.onBackgroundVariant,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
+            }
         }
 
         // Only where YouTube said the release can be saved and the caller
@@ -1427,6 +1467,7 @@ private fun DetailSearchField(
             .fillMaxWidth()
             .padding(horizontal = HEADER_GUTTER)
             .padding(bottom = 10.dp)
+            .glassJelly(GLASS_JELLY_PRESS_WIDE)
             .height(46.dp)
             .clip(CircleShape)
             // The recipe the Play, Shuffle and Add songs pills above it wear:
@@ -1954,8 +1995,11 @@ private fun ActionPill(
     // says so.
     val haptics = rememberHaptics()
     val content = if (filled) Color.Black else MaterialTheme.colorScheme.onSurface
+    // Label mengecil bertahap bila tidak muat (font sistem besar, pil sempit).
+    var fontScale by remember(label) { mutableFloatStateOf(1f) }
     Row(
         modifier = modifier
+            .glassJelly(GLASS_JELLY_PRESS_WIDE)
             .height(size)
             .clip(CircleShape)
             .then(
@@ -1972,7 +2016,7 @@ private fun ActionPill(
                 haptics.play(Haptic.Resume)
                 onClick()
             }
-            .padding(horizontal = 24.dp),
+            .padding(horizontal = 12.dp),
         horizontalArrangement = Arrangement.Center,
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -1982,12 +2026,14 @@ private fun ActionPill(
             tint = content,
             modifier = Modifier.size(18.dp),
         )
-        Spacer(Modifier.width(8.dp))
+        Spacer(Modifier.width(6.dp))
         Text(
             text = label,
-            style = MaterialTheme.typography.titleMedium,
+            style = MaterialTheme.typography.titleMedium.let { it.copy(fontSize = it.fontSize * fontScale) },
             color = content,
             maxLines = 1,
+            softWrap = false,
+            onTextLayout = { if (it.hasVisualOverflow && fontScale > 0.6f) fontScale -= 0.07f },
         )
     }
 }
@@ -2007,6 +2053,7 @@ private fun PlayCircle(
     val description = stringResource(R.string.play)
     Box(
         modifier = Modifier
+            .glassJelly()
             .size(size)
             .clip(CircleShape)
             .clickable {

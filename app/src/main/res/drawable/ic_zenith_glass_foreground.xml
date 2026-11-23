@@ -5,7 +5,7 @@
     android:viewportWidth="108"
     android:viewportHeight="108">
     <!-- Badan kaca: merah, sedikit lebih terang di atas dan di dasar. -->
-    <path android:pathData="M40,18L68,18C82,18 90,26 90,40L90,68C90,82 82,90 68,90L40,90C26,90 18,82 18,68L18,40C18,26 26,18 40,18Z">
+    <path android:pathData="M64.23,18C73.25,18 77.76,18 81.21,19.76A16.11,16.11 0 0 1 88.24,26.79C90,30.24 90,34.75 90,43.77L90,64.23C90,73.25 90,77.76 88.24,81.21A16.11,16.11 0 0 1 81.21,88.24C77.76,90 73.25,90 64.23,90L43.77,90C34.75,90 30.24,90 26.79,88.24A16.11,16.11 0 0 1 19.76,81.21C18,77.76 18,73.25 18,64.23L18,43.77C18,34.75 18,30.24 19.76,26.79A16.11,16.11 0 0 1 26.79,19.76C30.24,18 34.75,18 43.77,18Z">
         <aapt:attr name="android:fillColor">
             <gradient
                 android:startX="54"
@@ -20,7 +20,7 @@
         </aapt:attr>
     </path>
     <!-- Ketebalan kaca: tepi lebih dalam, tengah tetap cerah. -->
-    <path android:pathData="M40,18L68,18C82,18 90,26 90,40L90,68C90,82 82,90 68,90L40,90C26,90 18,82 18,68L18,40C18,26 26,18 40,18Z">
+    <path android:pathData="M64.23,18C73.25,18 77.76,18 81.21,19.76A16.11,16.11 0 0 1 88.24,26.79C90,30.24 90,34.75 90,43.77L90,64.23C90,73.25 90,77.76 88.24,81.21A16.11,16.11 0 0 1 81.21,88.24C77.76,90 73.25,90 64.23,90L43.77,90C34.75,90 30.24,90 26.79,88.24A16.11,16.11 0 0 1 19.76,81.21C18,77.76 18,73.25 18,64.23L18,43.77C18,34.75 18,30.24 19.76,26.79A16.11,16.11 0 0 1 26.79,19.76C30.24,18 34.75,18 43.77,18Z">
         <aapt:attr name="android:fillColor">
             <gradient
                 android:centerX="54"
@@ -34,7 +34,7 @@
         </aapt:attr>
     </path>
     <!-- Cahaya terbiaskan di dasar. -->
-    <path android:pathData="M40,18L68,18C82,18 90,26 90,40L90,68C90,82 82,90 68,90L40,90C26,90 18,82 18,68L18,40C18,26 26,18 40,18Z">
+    <path android:pathData="M64.23,18C73.25,18 77.76,18 81.21,19.76A16.11,16.11 0 0 1 88.24,26.79C90,30.24 90,34.75 90,43.77L90,64.23C90,73.25 90,77.76 88.24,81.21A16.11,16.11 0 0 1 81.21,88.24C77.76,90 73.25,90 64.23,90L43.77,90C34.75,90 30.24,90 26.79,88.24A16.11,16.11 0 0 1 19.76,81.21C18,77.76 18,73.25 18,64.23L18,43.77C18,34.75 18,30.24 19.76,26.79A16.11,16.11 0 0 1 26.79,19.76C30.24,18 34.75,18 43.77,18Z">
         <aapt:attr name="android:fillColor">
             <gradient
                 android:centerX="54"
@@ -47,7 +47,7 @@
         </aapt:attr>
     </path>
     <!-- Kilau lebar di bagian atas. -->
-    <path android:pathData="M22,26C34,17 74,17 86,26C74,38 34,38 22,26Z">
+    <path android:pathData="M24,31C35,19.5 73,19.5 84,31C73,39 35,39 24,31Z">
         <aapt:attr name="android:fillColor">
             <gradient
                 android:startX="54"
@@ -62,7 +62,7 @@
     </path>
     <!-- Pantulan diagonal, dipotong mengikuti bentuk kaca. -->
     <group>
-        <clip-path android:pathData="M40,18L68,18C82,18 90,26 90,40L90,68C90,82 82,90 68,90L40,90C26,90 18,82 18,68L18,40C18,26 26,18 40,18Z" />
+        <clip-path android:pathData="M64.23,18C73.25,18 77.76,18 81.21,19.76A16.11,16.11 0 0 1 88.24,26.79C90,30.24 90,34.75 90,43.77L90,64.23C90,73.25 90,77.76 88.24,81.21A16.11,16.11 0 0 1 81.21,88.24C77.76,90 73.25,90 64.23,90L43.77,90C34.75,90 30.24,90 26.79,88.24A16.11,16.11 0 0 1 19.76,81.21C18,77.76 18,73.25 18,64.23L18,43.77C18,34.75 18,30.24 19.76,26.79A16.11,16.11 0 0 1 26.79,19.76C30.24,18 34.75,18 43.77,18Z" />
         <path android:pathData="M62,18L78,18L44,90L28,90Z">
             <aapt:attr name="android:fillColor">
                 <gradient
@@ -80,25 +80,26 @@
     </group>
     <!-- Pantulan tajam mengikuti sudut kiri atas. -->
     <path
-        android:pathData="M22.2,33C22.6,25.5 30.5,20.6 41,20.5L66,20.5"
+        android:pathData="M20.5,44.48C20.5,36.09 20.5,31.89 22.13,28.68A14.99,14.99 0 0 1 28.68,22.13C31.89,20.5 36.09,20.5 44.48,20.5L66,20.5"
         android:strokeWidth="0.9"
         android:strokeLineCap="round">
         <aapt:attr name="android:strokeColor">
             <gradient
-                android:startX="22"
-                android:startY="0"
-                android:endX="70"
-                android:endY="0"
+                android:startX="20.5"
+                android:startY="46"
+                android:endX="66"
+                android:endY="20.5"
                 android:type="linear">
-                <item android:color="#D9FFFFFF" android:offset="0.0" />
-                <item android:color="#59FFFFFF" android:offset="0.55" />
+                <item android:color="#00FFFFFF" android:offset="0.0" />
+                <item android:color="#D9FFFFFF" android:offset="0.3" />
+                <item android:color="#59FFFFFF" android:offset="0.65" />
                 <item android:color="#00FFFFFF" android:offset="1.0" />
             </gradient>
         </aapt:attr>
     </path>
     <!-- Cahaya tipis di tepi bawah bagian dalam. -->
     <path
-        android:pathData="M32,87C42,88.4 66,88.4 76,87"
+        android:pathData="M36,86.8C44,88 64,88 72,86.8"
         android:strokeWidth="0.8"
         android:strokeLineCap="round">
         <aapt:attr name="android:strokeColor">
@@ -121,7 +122,7 @@
         android:scaleX="0.95"
         android:scaleY="0.95">
         <path
-            android:pathData="M40,18L68,18C82,18 90,26 90,40L90,68C90,82 82,90 68,90L40,90C26,90 18,82 18,68L18,40C18,26 26,18 40,18Z"
+            android:pathData="M64.23,18C73.25,18 77.76,18 81.21,19.76A16.11,16.11 0 0 1 88.24,26.79C90,30.24 90,34.75 90,43.77L90,64.23C90,73.25 90,77.76 88.24,81.21A16.11,16.11 0 0 1 81.21,88.24C77.76,90 73.25,90 64.23,90L43.77,90C34.75,90 30.24,90 26.79,88.24A16.11,16.11 0 0 1 19.76,81.21C18,77.76 18,73.25 18,64.23L18,43.77C18,34.75 18,30.24 19.76,26.79A16.11,16.11 0 0 1 26.79,19.76C30.24,18 34.75,18 43.77,18Z"
             android:strokeWidth="0.8">
             <aapt:attr name="android:strokeColor">
                 <gradient
@@ -140,7 +141,7 @@
     </group>
     <!-- Lis luar: terang di atas dan di dasar. -->
     <path
-        android:pathData="M40,18L68,18C82,18 90,26 90,40L90,68C90,82 82,90 68,90L40,90C26,90 18,82 18,68L18,40C18,26 26,18 40,18Z"
+        android:pathData="M42,18L66,18C80,18 90,28 90,42L90,66C90,80 80,90 66,90L42,90C28,90 18,80 18,66L18,42C18,28 28,18 42,18Z"
         android:strokeWidth="1.1">
         <aapt:attr name="android:strokeColor">
             <gradient
@@ -157,10 +158,10 @@
         </aapt:attr>
     </path>
     <group
-        android:translateX="29.9"
-        android:translateY="38"
-        android:scaleX="0.066"
-        android:scaleY="0.066">
+        android:translateX="24.84"
+        android:translateY="33.9"
+        android:scaleX="0.08"
+        android:scaleY="0.08">
         <group android:translateY="16">
             <path
                 android:fillColor="#40600018"

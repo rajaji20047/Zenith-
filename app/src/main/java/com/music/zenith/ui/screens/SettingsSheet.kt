@@ -12,7 +12,6 @@ import android.provider.Settings
 import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -93,7 +92,9 @@ import com.music.zenith.ui.components.IosSlider
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -144,6 +145,8 @@ import com.music.zenith.ui.components.isGlassSupported
 import com.music.zenith.ui.components.languageDisplayNameRes
 import com.music.zenith.ui.components.MessageState
 import com.music.zenith.ui.components.SearchField
+import com.music.zenith.ui.components.GLASS_JELLY_PRESS_WIDE
+import com.music.zenith.ui.components.glassJelly
 import com.music.zenith.ui.components.liquidGlassRim
 import com.music.zenith.ui.components.thumbnailBorder
 import com.music.zenith.ui.performance.resolvePerformanceRefreshRate
@@ -157,6 +160,7 @@ import com.music.zenith.data.settings.AppSettings
 import com.music.zenith.data.settings.OutputPcmMode
 import com.music.zenith.data.settings.GlassClarity
 import com.music.zenith.data.settings.GlassPreset
+import com.music.zenith.data.settings.GlassBarMetrics
 import com.music.zenith.data.settings.BitPerfectMode
 import com.music.zenith.playback.AudioOutputStatus
 import com.music.zenith.playback.audio.bitperfect.BitPerfectOutput
@@ -295,6 +299,7 @@ fun SettingsScreen(
     val exportDownloads by AppSettings.exportDownloads.collectAsStateWithLifecycle()
     val downloadFolderUri by AppSettings.downloadFolderUri.collectAsStateWithLifecycle()
     val syncDownloadedPlaylists by AppSettings.syncDownloadedPlaylists.collectAsStateWithLifecycle()
+    val downloadLikedSongs by AppSettings.downloadLikedSongs.collectAsStateWithLifecycle()
     val stopOnTaskRemoved by AppSettings.stopOnTaskRemoved.collectAsStateWithLifecycle()
     val smoothPause by AppSettings.smoothPause.collectAsStateWithLifecycle()
     val pauseOnZeroVolume by AppSettings.pauseOnZeroVolume.collectAsStateWithLifecycle()
@@ -552,6 +557,7 @@ fun SettingsScreen(
                 // the floating bars have, and a bright edge. Tinted from the
                 // theme's own text colour so it reads on a light page too.
                 chrome = Modifier
+                    .glassJelly(GLASS_JELLY_PRESS_WIDE)
                     .height(46.dp)
                     .clip(CircleShape)
                     .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.07f), CircleShape)
@@ -759,6 +765,15 @@ fun SettingsScreen(
                     checked = syncDownloadedPlaylists,
                     onCheckedChange = AppSettings::setSyncDownloadedPlaylists,
                     subtitle = stringResource(R.string.sync_downloaded_playlists_subtitle),
+                )
+            }
+            val downloadLikedTitle = stringResource(R.string.download_liked_songs)
+            row(downloadLikedTitle, "liked", "favorites", "offline", "automatic") {
+                SettingsSubRow(
+                    title = downloadLikedTitle,
+                    checked = downloadLikedSongs,
+                    onCheckedChange = AppSettings::setDownloadLikedSongs,
+                    subtitle = stringResource(R.string.download_liked_songs_subtitle),
                 )
             }
         }
@@ -1203,29 +1218,17 @@ fun SettingsScreen(
                                 .padding(vertical = 6.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
                         ) {
-                            // A glass foreground holds the finished icon in its own shape on the
-                            // central 72 of 108 dp: scaled 1.5× it fills the tile as designed.
-                            // Only the default goes through an adaptive mask.
-                            val preview = option.previewRes
-                            if (preview == null) {
-                                AndroidView(
-                                    factory = { ctx ->
-                                        android.widget.ImageView(ctx).apply { setImageResource(option.iconRes) }
-                                    },
-                                    modifier = Modifier
-                                        .size(68.dp)
-                                        .clip(RoundedCornerShape(22.dp)),
-                                )
-                            } else {
-                                Image(
-                                    painter = painterResource(preview),
-                                    contentDescription = null,
-                                    contentScale = ContentScale.Fit,
-                                    modifier = Modifier
-                                        .size(68.dp)
-                                        .scale(1.5f),
-                                )
-                            }
+                            // Semua ikon (default dan glass) lewat mask adaptive sistem, sama
+                            // seperti yang dilihat di launcher.
+                            AndroidView(
+                                factory = { ctx ->
+                                    android.widget.ImageView(ctx).apply { setImageResource(option.iconRes) }
+                                },
+                                update = { view -> view.setImageResource(option.iconRes) },
+                                modifier = Modifier
+                                    .size(68.dp)
+                                    .clip(RoundedCornerShape(22.dp)),
+                            )
                             Text(
                                 text = stringResource(option.labelRes),
                                 textAlign = TextAlign.Center,
@@ -2835,7 +2838,9 @@ private inline fun SearchableSettingsGroup(
                 // has nothing to sit under, so it is given that room back.
                 index == 0 && !entry.divided -> Spacer(Modifier.height(10.dp))
             }
-            entry.content()
+            CompositionLocalProvider(LocalSubRowStandalone provides entry.divided) {
+                entry.content()
+            }
         }
     }
 }
@@ -3004,9 +3009,19 @@ internal fun SettingsRow(
 }
 
 /**
+ * Whether the [SettingsSubRow] being drawn is a row of its own, under a
+ * divider or at the top of its card, rather than hanging off the row above.
+ * Set per row by [SearchableSettingsGroup], which knows which rows are divided.
+ */
+private val LocalSubRowStandalone = staticCompositionLocalOf { false }
+
+/**
  * A toggle that reads as part of the option above it rather than a setting
  * of its own: no icon, no divider, and pulled up close against its parent
  * instead of getting the same breathing room a full [SettingsRow] gets.
+ *
+ * Also drawn as a plain toggle row of its own, under a divider. There it gets
+ * the same gap above its title as below it, or the title sits on the line.
  */
 @Composable
 internal fun SettingsSubRow(
@@ -3022,7 +3037,12 @@ internal fun SettingsSubRow(
             .fillMaxWidth()
             .clickable(enabled = enabled) { onCheckedChange(!checked) }
             .alpha(if (enabled) 1f else 0.45f)
-            .padding(start = ROW_INSET, end = ROW_INSET, top = 0.dp, bottom = 10.dp),
+            .padding(
+                start = ROW_INSET,
+                end = ROW_INSET,
+                top = if (LocalSubRowStandalone.current) 10.dp else 0.dp,
+                bottom = 10.dp,
+            ),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(modifier = Modifier.weight(1f)) {
@@ -3245,6 +3265,12 @@ private fun LiquidGlassSettingsContent() {
     val supported = isGlassSupported()
     val active = liquidGlass && supported
     val lensActive = active && !frosted && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+    val bar = GlassBarMetrics.layout
+    fun step(v: Float) = (v * 2f).roundToInt() / 2f
+    fun sizeText(v: Float, unit: String): String {
+        val r = (v * 10f).roundToInt() / 10f
+        return if (r % 1f == 0f) "${r.toInt()} $unit" else "$r $unit"
+    }
     fun percent(v: Float) = "${(v * 100f).roundToInt()}%"
 
     SettingsGroup(footer = if (active) null else stringResource(R.string.glass_enable_hint)) {
@@ -3620,6 +3646,164 @@ private fun LiquidGlassSettingsContent() {
             enabled = active && !frosted,
             onValueChange = { AppSettings.setGlassCustom(custom.copy(shadow = it)) },
         )
+        RowDivider()
+        GlassSliderRow(
+            title = stringResource(R.string.glass_bar_edge_depth),
+            valueText = percent(bar.edgeDepth),
+            value = bar.edgeDepth,
+            range = 1f..3f,
+            enabled = active,
+            onValueChange = { AppSettings.setGlassBar(bar.copy(edgeDepth = (it * 20f).roundToInt() / 20f)) },
+        )
+    }
+
+    SettingsGroup(
+        header = stringResource(R.string.glass_section_bar_tabs),
+        footer = stringResource(R.string.glass_footer_bar_size),
+    ) {
+        GlassSliderRow(
+            title = stringResource(R.string.glass_bar_tab_icon),
+            valueText = sizeText(bar.tabIconSize, "dp"),
+            value = bar.tabIconSize,
+            range = 16f..36f,
+            enabled = active,
+            onValueChange = { AppSettings.setGlassBar(bar.copy(tabIconSize = step(it))) },
+        )
+        RowDivider()
+        GlassSliderRow(
+            title = stringResource(R.string.glass_bar_tab_padding),
+            valueText = sizeText(bar.tabPadding, "dp"),
+            value = bar.tabPadding,
+            range = 0f..14f,
+            enabled = active,
+            onValueChange = { AppSettings.setGlassBar(bar.copy(tabPadding = step(it))) },
+        )
+        RowDivider()
+        GlassSliderRow(
+            title = stringResource(R.string.glass_bar_label_gap),
+            valueText = sizeText(bar.labelGap, "dp"),
+            value = bar.labelGap,
+            range = 0f..8f,
+            enabled = active,
+            onValueChange = { AppSettings.setGlassBar(bar.copy(labelGap = step(it))) },
+        )
+        RowDivider()
+        GlassSliderRow(
+            title = stringResource(R.string.glass_bar_pill_inset),
+            valueText = sizeText(bar.pillInset, "dp"),
+            value = bar.pillInset,
+            range = 0f..12f,
+            enabled = active,
+            onValueChange = { AppSettings.setGlassBar(bar.copy(pillInset = step(it))) },
+        )
+    }
+
+    SettingsGroup(header = stringResource(R.string.glass_section_bar_player)) {
+        GlassSliderRow(
+            title = stringResource(R.string.glass_bar_player_height),
+            valueText = sizeText(bar.playerHeight, "dp"),
+            value = bar.playerHeight,
+            range = 32f..64f,
+            enabled = active,
+            onValueChange = { AppSettings.setGlassBar(bar.copy(playerHeight = step(it))) },
+        )
+        RowDivider()
+        GlassSliderRow(
+            title = stringResource(R.string.glass_bar_player_art),
+            valueText = sizeText(bar.playerArt, "dp"),
+            value = bar.playerArt,
+            range = 20f..48f,
+            enabled = active,
+            onValueChange = { AppSettings.setGlassBar(bar.copy(playerArt = step(it))) },
+        )
+        RowDivider()
+        GlassSliderRow(
+            title = stringResource(R.string.glass_bar_player_title),
+            valueText = sizeText(bar.playerTitleSize, "sp"),
+            value = bar.playerTitleSize,
+            range = 10f..18f,
+            enabled = active,
+            onValueChange = { AppSettings.setGlassBar(bar.copy(playerTitleSize = step(it))) },
+        )
+        RowDivider()
+        GlassSliderRow(
+            title = stringResource(R.string.glass_bar_player_artist),
+            valueText = sizeText(bar.playerArtistSize, "sp"),
+            value = bar.playerArtistSize,
+            range = 9f..16f,
+            enabled = active,
+            onValueChange = { AppSettings.setGlassBar(bar.copy(playerArtistSize = step(it))) },
+        )
+    }
+
+    SettingsGroup(header = stringResource(R.string.glass_section_bar_spacing)) {
+        GlassSliderRow(
+            title = stringResource(R.string.glass_bar_gap),
+            valueText = sizeText(bar.componentGap, "dp"),
+            value = bar.componentGap,
+            range = 0f..24f,
+            enabled = active,
+            onValueChange = { AppSettings.setGlassBar(bar.copy(componentGap = step(it))) },
+        )
+        RowDivider()
+        GlassSliderRow(
+            title = stringResource(R.string.glass_bar_side),
+            valueText = sizeText(bar.sideMargin, "dp"),
+            value = bar.sideMargin,
+            range = 0f..48f,
+            enabled = active,
+            onValueChange = { AppSettings.setGlassBar(bar.copy(sideMargin = step(it))) },
+        )
+        RowDivider()
+        GlassSliderRow(
+            title = stringResource(R.string.glass_bar_lift),
+            valueText = sizeText(bar.bottomLift, "dp"),
+            value = bar.bottomLift,
+            range = 0f..48f,
+            enabled = active,
+            onValueChange = { AppSettings.setGlassBar(bar.copy(bottomLift = step(it))) },
+        )
+    }
+
+    SettingsGroup(
+        header = stringResource(R.string.glass_section_bar_collapsed),
+        footer = stringResource(R.string.glass_footer_bar_collapsed),
+    ) {
+        GlassSliderRow(
+            title = stringResource(R.string.glass_bar_inline_side),
+            valueText = sizeText(bar.inlineGutter, "dp"),
+            value = bar.inlineGutter,
+            range = 0f..64f,
+            enabled = active,
+            onValueChange = { AppSettings.setGlassBar(bar.copy(inlineGutter = step(it))) },
+        )
+        RowDivider()
+        GlassSliderRow(
+            title = stringResource(R.string.glass_bar_inline_gap),
+            valueText = sizeText(bar.inlineGap, "dp"),
+            value = bar.inlineGap,
+            range = 0f..32f,
+            enabled = active,
+            onValueChange = { AppSettings.setGlassBar(bar.copy(inlineGap = step(it))) },
+        )
+        RowDivider()
+        GlassSliderRow(
+            title = stringResource(R.string.glass_bar_inline_lift),
+            valueText = sizeText(bar.inlineLift, "dp"),
+            value = bar.inlineLift,
+            range = 0f..24f,
+            enabled = active,
+            onValueChange = { AppSettings.setGlassBar(bar.copy(inlineLift = step(it))) },
+        )
+    }
+
+    SettingsGroup {
+        SettingsRow(
+            icon = SfIcons.Tune,
+            title = stringResource(R.string.glass_bar_reset),
+            enabled = active && !bar.isDefault,
+            onClick = { AppSettings.resetGlassBar() },
+        )
     }
 
     SettingsGroup(
@@ -3802,6 +3986,8 @@ fun SettingsChoicePage(
     onConfirmBitPerfect: (BitPerfectMode) -> Unit,
     /** Opens the Spotify Canvas sign-in, from the Cover animation page. */
     onSpotifyCanvasAuth: () -> Unit = {},
+    /** Opens the canvas provider order dialog, from the Cover animation page. */
+    onCanvasProviders: () -> Unit = {},
     contentPadding: PaddingValues,
     modifier: Modifier = Modifier,
 ) {
@@ -3909,6 +4095,7 @@ fun SettingsChoicePage(
                 val mixOnly by AppSettings.coverMixOnlyEffects.collectAsStateWithLifecycle()
                 val animatedCanvas by AppSettings.animatedCanvas.collectAsStateWithLifecycle()
                 val canvasOverCellular by AppSettings.canvasOverCellular.collectAsStateWithLifecycle()
+                val canvasOrder by AppSettings.canvasProviderOrder.collectAsStateWithLifecycle()
                 SettingsGroup(header = stringResource(R.string.cover_section_transition)) {
                     SettingsRow(
                         icon = SfIcons.Animation,
@@ -3989,6 +4176,15 @@ fun SettingsChoicePage(
                             )
                         },
                         onClick = { AppSettings.setCanvasOverCellular(!canvasOverCellular) },
+                    )
+                    RowDivider()
+                    SettingsRow(
+                        icon = SfIcons.Reorder,
+                        title = stringResource(R.string.canvas_provider_order),
+                        subtitle = canvasOrder.joinToString(" › ") { it.label },
+                        enabled = animatedCanvas,
+                        trailing = { Chevron() },
+                        onClick = onCanvasProviders,
                     )
                 }
                 SettingsGroup(header = stringResource(R.string.cover_section_spotify)) {

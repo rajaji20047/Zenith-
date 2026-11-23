@@ -117,6 +117,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.music.zenith.data.settings.AppSettings
 import com.music.zenith.ui.components.GlassSpring
@@ -729,8 +730,8 @@ private fun SharedTransitionScope.InlineTab(
                 color = colors.backgroundColor,
                 shape = shapes.tabBarShape
             )
-            .clip(shapes.tabBarShape)
             .then(tabBarContentModifier())
+            .clip(shapes.tabBarShape)
             .clickable(
                 // Sentuhan pertama hanya membuka bar ke bentuk expanded (mini
                 // player kembali di atas). Pindah tab baru terjadi di sentuhan
@@ -879,8 +880,8 @@ private fun SharedTransitionScope.StandaloneTabBody(
                         color = colors.backgroundColor,
                         shape = shapes.standaloneTabShape
                     )
-                    .clip(shapes.standaloneTabShape)
                     .then(tabBarContentModifier())
+                    .clip(shapes.standaloneTabShape)
                     .clickable(
                         onClick = standaloneTab.onClick,
                         indication = standaloneTab.indication?.invoke(),
@@ -929,8 +930,7 @@ private fun SharedTransitionScope.InlineAccessory(
                         shape = shapes.accessoryShape,
                         elevation = elevations.inlineElevation
                     )
-                    .background(color = colors.accessoryBackgroundColor, shapes.accessoryShape)
-                    .clip(shapes.accessoryShape),
+                    .background(color = colors.accessoryBackgroundColor, shapes.accessoryShape),
                 animatedVisibilityScope
             )
         }
@@ -997,7 +997,9 @@ private fun SharedTransitionScope.ExpandedBar(
                     elevations = elevations,
                     animatedVisibilityScope = animatedVisibilityScope,
                     tabBarContentModifier = tabBarContentModifier,
-                    modifier = Modifier.weight(1f)
+                    // Di atas lingkaran Search: indikator yang terangkat melewati tepi pill
+                    // tetap tergambar utuh, tidak tertimpa atau terpotong lingkaran.
+                    modifier = Modifier.weight(1f).zIndex(1f)
                 )
             }
 
@@ -1051,8 +1053,7 @@ private fun SharedTransitionScope.ExpandedAccessory(
                     shape = shapes.accessoryShape,
                     elevation = elevations.expandedElevation
                 )
-                .background(color = colors.accessoryBackgroundColor, shapes.accessoryShape)
-                .clip(shapes.accessoryShape),
+                .background(color = colors.accessoryBackgroundColor, shapes.accessoryShape),
             animatedVisibilityScope
         )
     }
@@ -1117,6 +1118,10 @@ private fun SharedTransitionScope.ExpandedTabs(
     val currentTabStepPx by rememberUpdatedState(tabStepPx)
     val currentIsRtl by rememberUpdatedState(isRtl)
     val currentTabWidthPx by rememberUpdatedState(tabWidthPx)
+    // The gesture blocks below run for the life of the row; reading [scope] directly
+    // would keep the tab list of the first composition (e.g. Search as a standalone
+    // tab, capping the indicator at Library) after "separate Search" is switched.
+    val currentScope by rememberUpdatedState(scope)
     // The tab a finger last landed on, so a drag can tell whether it began on the selected one.
     val pressedTab = remember { IntArray(1) { -1 } }
 
@@ -1141,13 +1146,17 @@ private fun SharedTransitionScope.ExpandedTabs(
         Offset(if (isRtl) rowSize.width - x else x, rowHeightPx / 2f)
     }
     val showPill = selectedTabIndex >= 0 && tabWidthPx > 0f
+    // Geser tepi depan lensa saat ditarik melewati ujung, searah tarikan (dibalik untuk RTL).
+    val overShiftPx: () -> Float = {
+        (if (isRtl) -1f else 1f) * pill.over * (tabWidthPx * 0.3f + tabStepPx * 0.1f)
+    }
 
     LaunchedEffect(selectedTabIndex) {
         if (selectedTabIndex >= 0) {
             // Back from the standalone tab (Search): the pill flies in from where
             // that tab sits, one step past the last tab, instead of just appearing.
             if (lastSelectedTabIndex < 0) {
-                pill.enterFrom(tabCount.toDouble(), selectedTabIndex)
+                pill.enterFrom((tabCount - 1).toDouble(), selectedTabIndex)
             } else {
                 pill.animateTo(selectedTabIndex)
             }
@@ -1223,11 +1232,17 @@ private fun SharedTransitionScope.ExpandedTabs(
                                 pending?.cancel()
                                 val pressedAt = SystemClock.uptimeMillis()
                                 val x = if (currentIsRtl) size.width - down.position.x else down.position.x
-                                val tapped = (x / currentTabStepPx).toInt().coerceIn(0, scope.tabs.lastIndex)
+                                val tapped = (x / currentTabStepPx).toInt().coerceIn(0, currentScope.tabs.lastIndex)
                                 pressedTab[0] = tapped
                                 // Only the selected tab's pill lifts under a finger; pressing
                                 // another tab leaves the indicator alone until the tap carries it over.
-                                if (tapped != currentSelectedTabIndex) return@awaitEachGesture
+                                if (tapped != currentSelectedTabIndex) {
+                                    // A previous tap's release was cancelled above; a pill it
+                                    // left lifted must not stay up (stuck on the old tab) while
+                                    // the finger is on another one.
+                                    if (pill.isHeld) pill.release(currentSelectedTabIndex)
+                                    return@awaitEachGesture
+                                }
                                 pill.startDrag()
                                 var dragged = false
                                 while (true) {
@@ -1279,34 +1294,37 @@ private fun SharedTransitionScope.ExpandedTabs(
                                 onDragEnd = {
                                     if (!holding) return@detectHorizontalDragGestures
                                     holding = false
-                                    val standalone = scope.standaloneTab
-                                    val dragMax = scope.tabs.lastIndex.toFloat() +
+                                    val standalone = currentScope.standaloneTab
+                                    val dragMax = currentScope.tabs.lastIndex.toFloat() +
                                         (if (standalone != null) STANDALONE_DRAG_REACH else 0f)
                                     val absoluteIndexFloat = (dragStartIndex + totalDrag / step)
                                         .coerceIn(0f, dragMax)
                                     // Carried past the last tab, the indicator was dragged onto
                                     // the standalone tab (Search): choose it.
                                     if (standalone != null &&
-                                        absoluteIndexFloat > scope.tabs.lastIndex + 0.5f
+                                        absoluteIndexFloat > currentScope.tabs.lastIndex + 0.5f
                                     ) {
-                                        pill.release(scope.tabs.lastIndex)
+                                        pill.release(currentScope.tabs.lastIndex)
                                         standalone.onClick()
                                         return@detectHorizontalDragGestures
                                     }
                                     val newIndex = absoluteIndexFloat.roundToInt()
-                                        .coerceAtMost(scope.tabs.lastIndex)
+                                        .coerceAtMost(currentScope.tabs.lastIndex)
                                     pill.release(newIndex)
                                     if (newIndex != currentSelectedTabIndex) {
-                                        scope.tabs[newIndex].onClick()
+                                        currentScope.tabs[newIndex].onClick()
                                     }
                                 },
                                 onHorizontalDrag = { _, delta ->
                                     if (!holding) return@detectHorizontalDragGestures
                                     totalDrag += delta * direction
-                                    val dragMax = scope.tabs.lastIndex.toFloat() +
-                                        (if (scope.standaloneTab != null) STANDALONE_DRAG_REACH else 0f)
-                                    val absoluteIndexFloat = (dragStartIndex + totalDrag / step)
-                                        .coerceIn(0f, dragMax)
+                                    val dragMax = currentScope.tabs.lastIndex.toFloat() +
+                                        (if (currentScope.standaloneTab != null) STANDALONE_DRAG_REACH else 0f)
+                                    val rawIndex = dragStartIndex + totalDrag / step
+                                    val absoluteIndexFloat = rawIndex.coerceIn(0f, dragMax)
+                                    // Mentok di ujung tapi jari masih menarik: lensa tertarik
+                                    // seperti karet, lalu memantul kembali saat dilepas.
+                                    pill.pullOver(rubberOvershoot(rawIndex - absoluteIndexFloat))
                                     pill.dragTo(absoluteIndexFloat)
 
                                     val approximateTab = absoluteIndexFloat.roundToInt()
@@ -1422,7 +1440,9 @@ private fun SharedTransitionScope.ExpandedTabs(
                 modifier = Modifier
                     .matchParentSize()
                     .pillPlacement(
-                        center = { pillCenterInRow(pill.position) + Offset(padLeftPx, padTopPx) },
+                        center = {
+                            pillCenterInRow(pill.position) + Offset(padLeftPx + overShiftPx(), padTopPx)
+                        },
                         size = { pill.liveSize(restSize, liftedSize) },
                     ),
             )
@@ -1566,8 +1586,19 @@ private fun Modifier.animateEnterExitTab(
     }
 }
 
+/** Jarak maksimum, dalam langkah tab, indikator boleh tertarik melewati ujung pill. */
+private const val OVERSHOOT_LIMIT = 0.3f
+
+/** Hambatan karet: makin jauh ditarik melewati ujung, makin berat, mendekati [OVERSHOOT_LIMIT]. */
+private fun rubberOvershoot(over: Float): Float {
+    if (over == 0f) return 0f
+    val r = abs(over) / OVERSHOOT_LIMIT
+    val v = OVERSHOOT_LIMIT * (r / (r + 1f))
+    return if (over < 0f) -v else v
+}
+
 /** How far past the last tab, in tab steps, a drag may carry the indicator towards the standalone tab. */
-private const val STANDALONE_DRAG_REACH = 1f
+private const val STANDALONE_DRAG_REACH = 0f
 
 private class FloatingTabBarScopeImpl(
     private val inlineSplitLast: Boolean = false,

@@ -148,6 +148,7 @@
     <string name="sign_in_youtube_music">YouTube Music에 로그인</string>
 
     <string name="play_next">다음에 재생</string>
+    <string name="queue_menu_remove">대기열에서 삭제</string>
     <string name="queue">대기열</string>
     <string name="source_unrecognised">Zenith가 해당 링크가 무엇인지 알 수 없어요</string>
     <string name="source_already_added">이미 %1$s(으)로 추가되어 있어요</string>
@@ -770,6 +771,8 @@
     <string name="spotify_canvas_auto_hide_subtitle">Spotify Canvas 재생 중 5초 후 하프 플레이어를 접어요</string>
     <string name="prioritize_spotify_canvas">Spotify Canvas 우선 사용</string>
     <string name="prioritize_spotify_canvas_subtitle">Apple Music 및 다른 움직이는 커버 제공처보다 Spotify를 먼저 시도해요</string>
+    <string name="canvas_provider_order">캔버스 제공처 순서</string>
+    <string name="canvas_provider_order_subtitle">위에서 아래로 차례로 확인해 곡의 캔버스가 있는 곳을 사용해요</string>
     <string name="status">상태</string>
     <string name="status_dialog_message">프레즌스가 켜져 있는 동안 내 계정에 표시되는 상태예요.</string>
     <string name="status_dnd">방해 금지</string>
@@ -805,7 +808,12 @@
     <string name="lyrics_share_title">가사 공유</string>
     <string name="lyrics_share_description">선택한 줄을 커버와 함께 카드로 만들어요.</string>
     <string name="lyrics_share_story">스토리로 만들기</string>
+    <string name="lyrics_share_show_logo">Zenith 로고 표시</string>
     <string name="lyrics_share_story_revert">카드로 돌아가기</string>
+    <string name="lyrics_share_video">동영상</string>
+    <string name="lyrics_share_image">이미지</string>
+    <string name="lyrics_share_cover">커버</string>
+    <string name="lyrics_share_saving">저장 중…</string>
     <string name="listening_shape">나의 청취 패턴</string>
     <string name="member_since_value">가입일: %1$s</string>
     <string name="midday">정오</string>
@@ -1048,6 +1056,8 @@
     <string name="export_compatible_downloads">호환되는 다운로드 내보내기</string>
     <string name="sync_downloaded_playlists">플레이리스트 최신 상태 유지</string>
     <string name="sync_downloaded_playlists_subtitle">하루에 두 번 확인해 다운로드한 플레이리스트에 새로 추가된 곡을 다운로드해요</string>
+    <string name="download_liked_songs">좋아요 표시한 곡 다운로드</string>
+    <string name="download_liked_songs_subtitle">좋아요 표시한 음악과 앞으로 좋아요 표시하는 모든 곡을 다운로드해요</string>
     <string name="playlist_sync_ask_title">%1$s 새 곡: %2$d개</string>
     <string name="playlist_sync_ask_text">탭하여 다운로드</string>
     <string name="playlist_sync_done_title">%1$s에 추가됨: %2$d개</string>
@@ -1163,6 +1173,8 @@
     <string name="song_info_unavailable">사용할 수 없음</string>
     <string name="song_info_error">일부 정보를 불러오지 못했어요.</string>
     <string name="song_info_retry">다시 시도</string>
+    <string name="song_info_copy">곡 정보 복사</string>
+    <string name="song_info_copied">복사됨</string>
     <string name="song_info_credits">크레딧</string>
     <string name="song_info_writers">작사/작곡</string>
     <string name="song_info_producers">프로듀서</string>

@@ -27,6 +27,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import kotlinx.coroutines.delay
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.DownloadDone
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.GraphicEq
@@ -44,7 +45,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
@@ -68,6 +71,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -390,6 +394,8 @@ fun SongRow(
     hideArtistOf: String? = null,
     /** False drops the trailing duration, which Apple Music's album listings omit. */
     showDuration: Boolean = true,
+    /** Menandai lagu populer album dengan titik kecil di sebelah nomor trek, seperti Apple Music. */
+    popular: Boolean = false,
 ) {
     SwipeToQueueBox(
         onSwipeToQueue = onSwipeToQueue,
@@ -413,6 +419,7 @@ fun SongRow(
             trailing = trailing,
             hideArtistOf = hideArtistOf,
             showDuration = showDuration,
+            popular = popular,
         )
     }
 }
@@ -427,6 +434,7 @@ fun SongRow(
 fun SwipeToQueueBox(
     onSwipeToQueue: (() -> Unit)?,
     modifier: Modifier = Modifier,
+    destructive: Boolean = false,
     content: @Composable () -> Unit,
 ) {
     if (onSwipeToQueue == null) {
@@ -460,6 +468,25 @@ fun SwipeToQueueBox(
         positionalThreshold = { distance -> distance * 0.5f },
     )
     swipeStateHolder.value = swipeState
+
+    // A removed row leaves composition mid-drag, which cancels the effect below
+    // that springs the pulled neighbours back. Flag it so a row still on screen
+    // does the spring-back instead.
+    DisposableEffect(Unit) {
+        onDispose {
+            if (dragFlag[0]) {
+                dragFlag[0] = false
+                SwipeRubber.releaseTick++
+            }
+        }
+    }
+    val releaseTick = SwipeRubber.releaseTick
+    LaunchedEffect(releaseTick) {
+        if (releaseTick > 0 && (SwipeRubber.near.value != 0f || SwipeRubber.far.value != 0f)) {
+            launch { SwipeRubber.near.animateTo(0f, spring(dampingRatio = 0.4f, stiffness = 260f)) }
+            launch { SwipeRubber.far.animateTo(0f, spring(dampingRatio = 0.4f, stiffness = 200f)) }
+        }
+    }
 
     // The row reveals "Queue" from the first pixel of the drag, but it only
     // *commits* past 45% of the width — so without this the label is a promise
@@ -548,7 +575,7 @@ fun SwipeToQueueBox(
                     0f
                 }
             },
-        backgroundContent = { QueueSwipeBackground(swipeState, armedState) },
+        backgroundContent = { QueueSwipeBackground(swipeState, armedState, destructive) },
     ) {
         content()
     }
@@ -556,56 +583,109 @@ fun SwipeToQueueBox(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun QueueSwipeBackground(swipeState: SwipeToDismissBoxState, armed: Boolean) {
+private fun QueueSwipeBackground(swipeState: SwipeToDismissBoxState, armed: Boolean, destructive: Boolean) {
     val playNext by AppUi.host.swipeToPlayNext.collectAsStateWithLifecycle()
-    val primary = MaterialTheme.colorScheme.primary
+    val primary = if (destructive) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
     // The panel brightens as the swipe arms, so it says "let go now" itself.
     val glow by animateFloatAsState(
         targetValue = if (armed) 1f else 0f,
         animationSpec = spring(dampingRatio = 0.6f, stiffness = 400f),
         label = "queueSwipeGlow",
     )
-    Row(
-        modifier = Modifier
-            .fillMaxSize()
-            .drawWithContent {
-                val offset = try { swipeState.requireOffset() } catch (e: Exception) { 0f }
-                if (offset > 0f) {
-                    clipRect(left = 0f, top = 0f, right = offset, bottom = size.height) {
+    Box(modifier = Modifier.fillMaxSize()) {
+        // Panel only: clipped to the revealed area and faded out at both edges.
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Offscreen
+                }
+                .drawWithContent {
+                    val offset = try { swipeState.requireOffset() } catch (e: Exception) { 0f }
+                    val left: Float
+                    val right: Float
+                    if (offset > 0f) {
+                        left = 0f
+                        right = offset
+                    } else if (offset < 0f) {
+                        left = size.width + offset
+                        right = size.width
+                    } else {
+                        return@drawWithContent
+                    }
+                    clipRect(left = left, top = 0f, right = right, bottom = size.height) {
                         this@drawWithContent.drawContent()
                     }
-                } else if (offset < 0f) {
-                    clipRect(left = size.width + offset, top = 0f, right = size.width, bottom = size.height) {
+                    // Fade both sides of the revealed panel out to transparent.
+                    val width = right - left
+                    if (width > 1f) {
+                        val fade = (48.dp.toPx() / width).coerceAtMost(0.5f)
+                        drawRect(
+                            brush = Brush.horizontalGradient(
+                                colorStops = arrayOf(
+                                    0f to Color.Transparent,
+                                    fade to Color.Black,
+                                    (1f - fade) to Color.Black,
+                                    1f to Color.Transparent,
+                                ),
+                                startX = left,
+                                endX = right,
+                            ),
+                            topLeft = Offset(left, 0f),
+                            size = Size(width, size.height),
+                            blendMode = androidx.compose.ui.graphics.BlendMode.DstIn,
+                        )
+                    }
+                }
+                .background(
+                    Brush.horizontalGradient(
+                        listOf(
+                            primary.copy(alpha = 0.16f + 0.14f * glow),
+                            primary.copy(alpha = 0.28f + 0.18f * glow),
+                        ),
+                    ),
+                ),
+        )
+        // Icon and label sit on top: clipped to the revealed area, never faded.
+        Row(
+            modifier = Modifier
+                .fillMaxSize()
+                .drawWithContent {
+                    val offset = try { swipeState.requireOffset() } catch (e: Exception) { 0f }
+                    val left: Float
+                    val right: Float
+                    if (offset > 0f) {
+                        left = 0f
+                        right = offset
+                    } else if (offset < 0f) {
+                        left = size.width + offset
+                        right = size.width
+                    } else {
+                        return@drawWithContent
+                    }
+                    clipRect(left = left, top = 0f, right = right, bottom = size.height) {
                         this@drawWithContent.drawContent()
                     }
                 }
-            }
-            .background(
-                Brush.horizontalGradient(
-                    listOf(
-                        primary.copy(alpha = 0.16f + 0.14f * glow),
-                        primary.copy(alpha = 0.28f + 0.18f * glow),
-                    ),
-                ),
-            )
-            .padding(horizontal = PAGE_GUTTER),
-        verticalAlignment = Alignment.CenterVertically,
-        // One label, on the side the row is being pulled from: both at once
-        // showed as a doubled icon as soon as the reveal was wide enough.
-        horizontalArrangement = if (swipeState.dismissDirection == SwipeToDismissBoxValue.EndToStart) {
-            Arrangement.End
-        } else {
-            Arrangement.Start
-        },
-    ) {
-        QueueSwipeLabel(playNext, swipeState, armed)
+                .padding(horizontal = PAGE_GUTTER),
+            verticalAlignment = Alignment.CenterVertically,
+            // One label, on the side the row is being pulled from: both at once
+            // showed as a doubled icon as soon as the reveal was wide enough.
+            horizontalArrangement = if (swipeState.dismissDirection == SwipeToDismissBoxValue.EndToStart) {
+                Arrangement.End
+            } else {
+                Arrangement.Start
+            },
+        ) {
+            QueueSwipeLabel(playNext, swipeState, armed, destructive)
+        }
     }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun QueueSwipeLabel(playNext: Boolean, swipeState: SwipeToDismissBoxState, armed: Boolean) {
-    val primary = MaterialTheme.colorScheme.primary
+private fun QueueSwipeLabel(playNext: Boolean, swipeState: SwipeToDismissBoxState, armed: Boolean, destructive: Boolean) {
+    val primary = if (destructive) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
     // The badge pops when the swipe arms and fills solid, like a button
     // pressed in.
     val pop by animateFloatAsState(
@@ -614,21 +694,17 @@ private fun QueueSwipeLabel(playNext: Boolean, swipeState: SwipeToDismissBoxStat
         label = "queueSwipePop",
     )
     val iconTint by animateColorAsState(
-        targetValue = if (armed) MaterialTheme.colorScheme.onPrimary else primary,
+        targetValue = if (armed) {
+            if (destructive) MaterialTheme.colorScheme.onError else MaterialTheme.colorScheme.onPrimary
+        } else {
+            primary
+        },
         label = "queueSwipeIconTint",
     )
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        // Grows and fades in with the reveal instead of sitting there from the
-        // first pixel.
-        modifier = Modifier.graphicsLayer {
-            val offset = try { swipeState.requireOffset() } catch (e: Exception) { 0f }
-            val reach = (abs(offset) / 160.dp.toPx()).coerceIn(0f, 1f)
-            alpha = reach
-            scaleX = 0.7f + 0.3f * reach
-            scaleY = 0.7f + 0.3f * reach
-        },
-    ) {
+    // Swiping left reveals the panel from the right edge, so the badge sits on
+    // the right with the text to its left; swiping right keeps the original order.
+    val reversed = swipeState.dismissDirection == SwipeToDismissBoxValue.EndToStart
+    val badge: @Composable () -> Unit = {
         Box(
             modifier = Modifier
                 .size(44.dp)
@@ -643,19 +719,56 @@ private fun QueueSwipeLabel(playNext: Boolean, swipeState: SwipeToDismissBoxStat
             contentAlignment = Alignment.Center,
         ) {
             Icon(
-                imageVector = if (playNext) ZenithIcons.PlayNext else ZenithIcons.PlayLast,
+                imageVector = if (destructive) {
+                    Icons.Rounded.Delete
+                } else if (playNext) {
+                    ZenithIcons.PlayNext
+                } else {
+                    ZenithIcons.PlayLast
+                },
                 contentDescription = null,
                 tint = iconTint,
                 modifier = Modifier.size(18.dp),
             )
         }
-        Spacer(Modifier.width(10.dp))
+    }
+    val label: @Composable () -> Unit = {
         Text(
-            text = stringResource(if (playNext) Res.string.play_next else Res.string.queue),
+            text = stringResource(
+                if (destructive) {
+                    Res.string.remove_from_queue
+                } else if (playNext) {
+                    Res.string.play_next
+                } else {
+                    Res.string.queue
+                },
+            ),
             style = MaterialTheme.typography.labelLarge,
             fontWeight = FontWeight.SemiBold,
             color = primary,
         )
+    }
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        // Grows and fades in with the reveal instead of sitting there from the
+        // first pixel.
+        modifier = Modifier.graphicsLayer {
+            val offset = try { swipeState.requireOffset() } catch (e: Exception) { 0f }
+            val reach = (abs(offset) / 160.dp.toPx()).coerceIn(0f, 1f)
+            alpha = reach
+            scaleX = 0.7f + 0.3f * reach
+            scaleY = 0.7f + 0.3f * reach
+        },
+    ) {
+        if (reversed) {
+            label()
+            Spacer(Modifier.width(10.dp))
+            badge()
+        } else {
+            badge()
+            Spacer(Modifier.width(10.dp))
+            label()
+        }
     }
 }
 
@@ -667,6 +780,8 @@ private fun QueueSwipeLabel(playNext: Boolean, swipeState: SwipeToDismissBoxStat
 private object SwipeRubber {
     var sourceTop = 0f
     var sourceHeight = 0f
+    /** Bumped when a dragged row disappears (removed) before it could release the pull. */
+    var releaseTick by mutableIntStateOf(0)
     val near = Animatable(0f)
     val far = Animatable(0f)
 }
@@ -691,6 +806,7 @@ private fun SongRowContent(
     trailing: (@Composable () -> Unit)? = null,
     hideArtistOf: String? = null,
     showDuration: Boolean = true,
+    popular: Boolean = false,
 ) {
     val titleColor by animateColorAsState(
         targetValue = if (isCurrent && !searchPlayingStyle) activeTint else MaterialTheme.colorScheme.onBackground,
@@ -730,6 +846,17 @@ private fun SongRowContent(
                 Modifier.width(TRACK_NUMBER_WIDTH).height(52.dp),
                 contentAlignment = Alignment.Center,
             ) {
+                if (popular) {
+                    // Penanda lagu populer: titik kecil di gutter kiri nomor.
+                    Box(
+                        Modifier
+                            .align(Alignment.CenterStart)
+                            .offset(x = -(PAGE_GUTTER / 2) - 2.dp)
+                            .size(4.dp)
+                            .clip(CircleShape)
+                            .background(subtitleColor.copy(alpha = 0.7f)),
+                    )
+                }
                 if (searchPlayingStyle && isCurrent && isPlaying) {
                     SearchPlayingBars()
                 } else if (isCurrent) {

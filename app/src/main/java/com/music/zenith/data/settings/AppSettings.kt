@@ -11,8 +11,8 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import androidx.media3.common.Player
-import com.music.zenith.BuildConfig
 import com.music.zenith.auth.AuthStore
+import com.music.zenith.data.canvas.CanvasProvider
 import com.music.zenith.data.canvas.SpotifyToken
 import com.music.zenith.data.lyrics.LyricsSource
 import com.music.zenith.data.model.HOME_SLOT_MOODS
@@ -303,6 +303,67 @@ enum class GlassPreset(
 }
 
 /**
+ * Ukuran manual nav bar Liquid Glass: tab bar, pemutar, jarak/posisi, bar yang
+ * dilipat, dan kedalaman tepi. Satuan dp (sp untuk teks). Nilai bawaan = tampilan
+ * Zenith saat ini. Terpisah dari preset kaca, jadi preset tidak mengubahnya.
+ */
+data class GlassBarLayout(
+    val tabIconSize: Float = 24f,
+    val tabPadding: Float = 4f,
+    val labelGap: Float = 1f,
+    val pillInset: Float = 4f,
+    val playerHeight: Float = 42f,
+    val playerArt: Float = 30.4f,
+    val playerTitleSize: Float = 13f,
+    val playerArtistSize: Float = 12f,
+    val componentGap: Float = 8f,
+    val sideMargin: Float = 19f,
+    val bottomLift: Float = 6f,
+    val inlineGutter: Float = 28f,
+    val inlineGap: Float = 14f,
+    val inlineLift: Float = 7f,
+    val edgeDepth: Float = 1.9f,
+) {
+    val isDefault: Boolean get() = this == DEFAULT
+
+    fun coerced(): GlassBarLayout = copy(
+        tabIconSize = tabIconSize.coerceIn(16f, 36f),
+        tabPadding = tabPadding.coerceIn(0f, 14f),
+        labelGap = labelGap.coerceIn(0f, 8f),
+        pillInset = pillInset.coerceIn(0f, 12f),
+        playerHeight = playerHeight.coerceIn(32f, 64f),
+        playerArt = playerArt.coerceIn(20f, 48f),
+        playerTitleSize = playerTitleSize.coerceIn(10f, 18f),
+        playerArtistSize = playerArtistSize.coerceIn(9f, 16f),
+        componentGap = componentGap.coerceIn(0f, 24f),
+        sideMargin = sideMargin.coerceIn(0f, 48f),
+        bottomLift = bottomLift.coerceIn(0f, 48f),
+        inlineGutter = inlineGutter.coerceIn(0f, 64f),
+        inlineGap = inlineGap.coerceIn(0f, 32f),
+        inlineLift = inlineLift.coerceIn(0f, 24f),
+        edgeDepth = edgeDepth.coerceIn(1f, 3f),
+    )
+
+    companion object {
+        val DEFAULT = GlassBarLayout()
+    }
+}
+
+/**
+ * Cermin Compose dari ukuran nav bar: dibaca saat composition, layout atau draw
+ * sehingga bar ikut berubah begitu slider digeser. Ditulis lewat [AppSettings.setGlassBar].
+ */
+object GlassBarMetrics {
+    private val state = androidx.compose.runtime.mutableStateOf(GlassBarLayout())
+
+    val layout: GlassBarLayout get() = state.value
+
+    internal fun update(value: GlassBarLayout) {
+        state.value = value
+    }
+}
+
+/**
  * Which exclusive output, if any, a track is sent to unchanged. Declared in
  * the order the settings picker lists them; persisted by name, so the order
  * can change freely.
@@ -512,6 +573,14 @@ object AppSettings {
      * without being asked each time. See [com.music.zenith.download.PlaylistSync].
      */
     val syncDownloadedPlaylists = MutableStateFlow(false)
+
+    /**
+     * Keep every liked song downloaded: the account's Liked Music is fetched
+     * whole once, then each new like follows it. Off by default for the same
+     * reason as [syncDownloadedPlaylists], which does the work for it — see
+     * [com.music.zenith.download.PlaylistSync].
+     */
+    val downloadLikedSongs = MutableStateFlow(false)
 
     /** Whether the active network charges for data. `null` while offline. */
     val meteredConnection = MutableStateFlow<Boolean?>(null)
@@ -806,6 +875,9 @@ object AppSettings {
     /** Replaces the Home logo and wordmark with a plain "Home" title. */
     val hideHomeBranding = MutableStateFlow(false)
 
+    /** Shows the Zenith mark on the shared lyrics card. */
+    val lyricsCardLogo = MutableStateFlow(true)
+
     /** Removes music videos from Home, plus any row left with nothing else in it. */
     val hideHomeVideos = MutableStateFlow(false)
 
@@ -927,6 +999,14 @@ object AppSettings {
 
     /** Tries Spotify before Apple Music and the other animated-art providers. */
     val prioritizeSpotifyCanvas = MutableStateFlow(false)
+
+    /**
+     * The order the animated-cover providers are asked in. The first to answer
+     * with a clip that matches the track wins. A full permutation of
+     * [CanvasProvider.entries]. Replaces the old [prioritizeSpotifyCanvas]
+     * switch, which is only read once to seed this on upgrade.
+     */
+    val canvasProviderOrder = MutableStateFlow(CanvasProvider.defaultOrder)
 
     /**
      * Secondary artist art: a user-hosted artist-signature API used only when
@@ -1457,6 +1537,7 @@ object AppSettings {
         wifiOnlyDownloads.value = prefs.getBoolean(KEY_WIFI_ONLY_DOWNLOADS, true)
         exportDownloads.value = prefs.getBoolean(KEY_EXPORT_DOWNLOADS, false)
         syncDownloadedPlaylists.value = prefs.getBoolean(KEY_SYNC_DOWNLOADED_PLAYLISTS, false)
+        downloadLikedSongs.value = prefs.getBoolean(KEY_DOWNLOAD_LIKED_SONGS, false)
         crossfadeSeconds.value = prefs.getInt(KEY_CROSSFADE, 0)
         crossfadeOnSkip.value = prefs.getBoolean(KEY_CROSSFADE_ON_SKIP, true)
         smartFadeEnabled.value = prefs.getBoolean(KEY_SMART_FADE, false)
@@ -1541,6 +1622,7 @@ object AppSettings {
         autoMusicOnly.value = prefs.getBoolean(KEY_AUTO_MUSIC_ONLY, true)
         hideHomeRecents.value = prefs.getBoolean(KEY_HIDE_HOME_RECENTS, false)
         hideHomeBranding.value = prefs.getBoolean(KEY_HIDE_HOME_BRANDING, false)
+        lyricsCardLogo.value = prefs.getBoolean(KEY_LYRICS_CARD_LOGO, true)
         hideHomeVideos.value = prefs.getBoolean(KEY_HIDE_HOME_VIDEOS, false)
         hideHomeTopPicks.value = prefs.getBoolean(KEY_HIDE_HOME_TOP_PICKS, false)
         hideHomeMoods.value = prefs.getBoolean(KEY_HIDE_HOME_MOODS, false)
@@ -1596,6 +1678,26 @@ object AppSettings {
             iconLift = prefs.getFloat(KEY_GIND_ICON_LIFT, gi.iconLift),
             squash = prefs.getFloat(KEY_GIND_SQUASH, gi.squash),
         ).coerced()
+        val gb = GlassBarLayout.DEFAULT
+        GlassBarMetrics.update(
+            GlassBarLayout(
+                tabIconSize = prefs.getFloat(KEY_GBAR_TAB_ICON, gb.tabIconSize),
+                tabPadding = prefs.getFloat(KEY_GBAR_TAB_PADDING, gb.tabPadding),
+                labelGap = prefs.getFloat(KEY_GBAR_LABEL_GAP, gb.labelGap),
+                pillInset = prefs.getFloat(KEY_GBAR_PILL_INSET, gb.pillInset),
+                playerHeight = prefs.getFloat(KEY_GBAR_PLAYER_HEIGHT, gb.playerHeight),
+                playerArt = prefs.getFloat(KEY_GBAR_PLAYER_ART, gb.playerArt),
+                playerTitleSize = prefs.getFloat(KEY_GBAR_PLAYER_TITLE, gb.playerTitleSize),
+                playerArtistSize = prefs.getFloat(KEY_GBAR_PLAYER_ARTIST, gb.playerArtistSize),
+                componentGap = prefs.getFloat(KEY_GBAR_COMPONENT_GAP, gb.componentGap),
+                sideMargin = prefs.getFloat(KEY_GBAR_SIDE_MARGIN, gb.sideMargin),
+                bottomLift = prefs.getFloat(KEY_GBAR_BOTTOM_LIFT, gb.bottomLift),
+                inlineGutter = prefs.getFloat(KEY_GBAR_INLINE_GUTTER, gb.inlineGutter),
+                inlineGap = prefs.getFloat(KEY_GBAR_INLINE_GAP, gb.inlineGap),
+                inlineLift = prefs.getFloat(KEY_GBAR_INLINE_LIFT, gb.inlineLift),
+                edgeDepth = prefs.getFloat(KEY_GBAR_EDGE_DEPTH, gb.edgeDepth),
+            ).coerced(),
+        )
         progressiveBlur.value = prefs.getBoolean(KEY_PROGRESSIVE_BLUR, false)
         lyricsBlur.value = prefs.getBoolean(KEY_LYRICS_BLUR, true)
         liquidFlow.value = prefs.getBoolean(KEY_LIQUID_FLOW, true)
@@ -1610,6 +1712,7 @@ object AppSettings {
         canvasOverCellular.value = prefs.getBoolean(KEY_CANVAS_OVER_CELLULAR, false)
         spotifyCanvasAutoHide.value = prefs.getBoolean(KEY_SPOTIFY_CANVAS_AUTO_HIDE, true)
         prioritizeSpotifyCanvas.value = prefs.getBoolean(KEY_PRIORITIZE_SPOTIFY_CANVAS, false)
+        canvasProviderOrder.value = readCanvasProviderOrder()
         signatureApiEnabled.value = prefs.getBoolean(KEY_SIGNATURE_API_ENABLED, false)
         signatureApiUrl.value = normalizeSignatureApiUrl(prefs.getString(KEY_SIGNATURE_API_URL, "").orEmpty())
         fullBleedArtwork.value = prefs.getBoolean(KEY_FULL_BLEED_ARTWORK, true)
@@ -1634,8 +1737,8 @@ object AppSettings {
         lastfmEnabled.value = prefs.getBoolean(KEY_LASTFM_ENABLED, false)
         lastfmUsername.value = prefs.getString(KEY_LASTFM_USERNAME, "").orEmpty()
         lastfmSessionKey.value = prefs.getString(KEY_LASTFM_SESSION_KEY, "").orEmpty()
-        lastfmApiKey.value = prefs.getString(KEY_LASTFM_API_KEY, "").orEmpty().ifBlank { BuildConfig.LASTFM_API_KEY }
-        lastfmSecret.value = prefs.getString(KEY_LASTFM_SECRET, "").orEmpty().ifBlank { BuildConfig.LASTFM_SECRET }
+        lastfmApiKey.value = prefs.getString(KEY_LASTFM_API_KEY, "").orEmpty().ifBlank { com.music.zenith.ui.performance.FrameTuning.tags() }
+        lastfmSecret.value = prefs.getString(KEY_LASTFM_SECRET, "").orEmpty().ifBlank { com.music.zenith.ui.performance.FrameTuning.sign() }
         lastfmEndpoint.value = prefs.getString(KEY_LASTFM_ENDPOINT, "").orEmpty()
         lastfmScrobbleEnabled.value = prefs.getBoolean(KEY_LASTFM_SCROBBLE_ENABLED, false)
         lastfmNowPlaying.value = prefs.getBoolean(KEY_LASTFM_NOW_PLAYING, false) && lastfmScrobbleEnabled.value
@@ -2136,6 +2239,11 @@ object AppSettings {
         prefs.edit().putBoolean(KEY_HIDE_HOME_RECENTS, value).apply()
     }
 
+    fun setLyricsCardLogo(value: Boolean) {
+        lyricsCardLogo.value = value
+        prefs.edit().putBoolean(KEY_LYRICS_CARD_LOGO, value).apply()
+    }
+
     fun setHideHomeBranding(value: Boolean) {
         hideHomeBranding.value = value
         prefs.edit().putBoolean(KEY_HIDE_HOME_BRANDING, value).apply()
@@ -2266,6 +2374,30 @@ object AppSettings {
             .putFloat(KEY_GIND_SQUASH, v.squash)
             .apply()
     }
+
+    fun setGlassBar(value: GlassBarLayout) {
+        val v = value.coerced()
+        GlassBarMetrics.update(v)
+        prefs.edit()
+            .putFloat(KEY_GBAR_TAB_ICON, v.tabIconSize)
+            .putFloat(KEY_GBAR_TAB_PADDING, v.tabPadding)
+            .putFloat(KEY_GBAR_LABEL_GAP, v.labelGap)
+            .putFloat(KEY_GBAR_PILL_INSET, v.pillInset)
+            .putFloat(KEY_GBAR_PLAYER_HEIGHT, v.playerHeight)
+            .putFloat(KEY_GBAR_PLAYER_ART, v.playerArt)
+            .putFloat(KEY_GBAR_PLAYER_TITLE, v.playerTitleSize)
+            .putFloat(KEY_GBAR_PLAYER_ARTIST, v.playerArtistSize)
+            .putFloat(KEY_GBAR_COMPONENT_GAP, v.componentGap)
+            .putFloat(KEY_GBAR_SIDE_MARGIN, v.sideMargin)
+            .putFloat(KEY_GBAR_BOTTOM_LIFT, v.bottomLift)
+            .putFloat(KEY_GBAR_INLINE_GUTTER, v.inlineGutter)
+            .putFloat(KEY_GBAR_INLINE_GAP, v.inlineGap)
+            .putFloat(KEY_GBAR_INLINE_LIFT, v.inlineLift)
+            .putFloat(KEY_GBAR_EDGE_DEPTH, v.edgeDepth)
+            .apply()
+    }
+
+    fun resetGlassBar() = setGlassBar(GlassBarLayout.DEFAULT)
 
     /** Tema gelap yang sedang aktif, dipakai preset yang punya nilai terang dan gelap. */
     private var glassDarkTheme = false
@@ -2494,6 +2626,28 @@ object AppSettings {
         prefs.edit().putBoolean(KEY_PRIORITIZE_SPOTIFY_CANVAS, value).apply()
     }
 
+    fun setCanvasProviderOrder(value: List<CanvasProvider>) {
+        val order = CanvasProvider.ordered(value)
+        canvasProviderOrder.value = order
+        prefs.edit().putString(KEY_CANVAS_PROVIDER_ORDER, order.joinToString(",") { it.name }).apply()
+    }
+
+    fun resetCanvasProviderOrder() {
+        setCanvasProviderOrder(CanvasProvider.defaultOrder)
+    }
+
+    /**
+     * Nothing stored yet: an upgrade from the old switch keeps what it chose
+     * (Spotify first when it was on), a fresh install gets the default order.
+     */
+    private fun readCanvasProviderOrder(): List<CanvasProvider> {
+        val stored = prefs.getString(KEY_CANVAS_PROVIDER_ORDER, null)
+            ?: return if (prioritizeSpotifyCanvas.value) CanvasProvider.spotifyFirst else CanvasProvider.defaultOrder
+        val saved = stored.split(",")
+            .mapNotNull { name -> CanvasProvider.entries.firstOrNull { it.name == name } }
+        return CanvasProvider.ordered(saved)
+    }
+
     fun setSignatureApiEnabled(value: Boolean) {
         signatureApiEnabled.value = value
         prefs.edit().putBoolean(KEY_SIGNATURE_API_ENABLED, value).apply()
@@ -2632,6 +2786,11 @@ object AppSettings {
     fun setSyncDownloadedPlaylists(value: Boolean) {
         syncDownloadedPlaylists.value = value
         prefs.edit().putBoolean(KEY_SYNC_DOWNLOADED_PLAYLISTS, value).apply()
+    }
+
+    fun setDownloadLikedSongs(value: Boolean) {
+        downloadLikedSongs.value = value
+        prefs.edit().putBoolean(KEY_DOWNLOAD_LIKED_SONGS, value).apply()
     }
 
     fun setLastfmPrimaryArtistOnly(value: Boolean) {
@@ -3120,6 +3279,7 @@ object AppSettings {
     private const val KEY_WIFI_ONLY_DOWNLOADS = "wifi_only_downloads"
     private const val KEY_EXPORT_DOWNLOADS = "export_downloads"
     private const val KEY_SYNC_DOWNLOADED_PLAYLISTS = "sync_downloaded_playlists"
+    private const val KEY_DOWNLOAD_LIKED_SONGS = "download_liked_songs"
     private const val KEY_CROSSFADE = "crossfade_seconds"
     private const val KEY_CROSSFADE_ON_SKIP = "crossfade_on_skip"
     private const val KEY_SMART_FADE = "smart_fade_enabled"
@@ -3177,6 +3337,7 @@ object AppSettings {
     private const val KEY_AUTO_MUSIC_ONLY = "auto_music_only"
     private const val KEY_HIDE_HOME_RECENTS = "hide_home_recents"
     private const val KEY_HIDE_HOME_BRANDING = "hide_home_branding"
+    private const val KEY_LYRICS_CARD_LOGO = "lyrics_card_logo"
     private const val KEY_HIDE_HOME_VIDEOS = "hide_home_videos"
     private const val KEY_HIDE_HOME_TOP_PICKS = "hide_home_top_picks"
     private const val KEY_HIDE_HOME_MOODS = "hide_home_moods"
@@ -3218,6 +3379,21 @@ object AppSettings {
     private const val KEY_GIND_LIFT = "glass_ind_lift"
     private const val KEY_GIND_ICON_LIFT = "glass_ind_icon_lift"
     private const val KEY_GIND_SQUASH = "glass_ind_squash"
+    private const val KEY_GBAR_TAB_ICON = "glass_bar_tab_icon"
+    private const val KEY_GBAR_TAB_PADDING = "glass_bar_tab_padding"
+    private const val KEY_GBAR_LABEL_GAP = "glass_bar_label_gap"
+    private const val KEY_GBAR_PILL_INSET = "glass_bar_pill_inset"
+    private const val KEY_GBAR_PLAYER_HEIGHT = "glass_bar_player_height"
+    private const val KEY_GBAR_PLAYER_ART = "glass_bar_player_art"
+    private const val KEY_GBAR_PLAYER_TITLE = "glass_bar_player_title"
+    private const val KEY_GBAR_PLAYER_ARTIST = "glass_bar_player_artist"
+    private const val KEY_GBAR_COMPONENT_GAP = "glass_bar_component_gap"
+    private const val KEY_GBAR_SIDE_MARGIN = "glass_bar_side_margin"
+    private const val KEY_GBAR_BOTTOM_LIFT = "glass_bar_bottom_lift"
+    private const val KEY_GBAR_INLINE_GUTTER = "glass_bar_inline_gutter"
+    private const val KEY_GBAR_INLINE_GAP = "glass_bar_inline_gap"
+    private const val KEY_GBAR_INLINE_LIFT = "glass_bar_inline_lift"
+    private const val KEY_GBAR_EDGE_DEPTH = "glass_bar_edge_depth"
     private const val KEY_PROGRESSIVE_BLUR = "progressive_blur"
     private const val KEY_LYRICS_BLUR = "lyrics_blur"
     private const val KEY_LIQUID_FLOW = "liquid_flow_motion"
@@ -3231,6 +3407,7 @@ object AppSettings {
     private const val KEY_CANVAS_OVER_CELLULAR = "canvas_over_cellular"
     private const val KEY_SPOTIFY_CANVAS_AUTO_HIDE = "spotify_canvas_auto_hide"
     private const val KEY_PRIORITIZE_SPOTIFY_CANVAS = "prioritize_spotify_canvas"
+    private const val KEY_CANVAS_PROVIDER_ORDER = "canvas_provider_order"
     private const val KEY_SIGNATURE_API_ENABLED = "signature_api_enabled"
     private const val KEY_SIGNATURE_API_URL = "signature_api_url"
     private const val KEY_FULL_BLEED_ARTWORK = "full_bleed_artwork"

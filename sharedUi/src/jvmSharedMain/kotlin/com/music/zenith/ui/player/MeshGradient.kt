@@ -23,10 +23,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.layout.layout
 import coil3.compose.LocalPlatformContext
 import com.music.zenith.ui.graphics.FADE_CURVE_STOPS
 import com.music.zenith.ui.graphics.forPixelAccess
@@ -39,6 +42,7 @@ import com.music.zenith.ui.graphics.ColorUtils
 import com.music.zenith.ui.graphics.argbPixels
 import com.music.zenith.ui.graphics.imageBitmapOf
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import coil3.PlatformContext
 import coil3.SingletonImageLoader
 import coil3.request.ImageRequest
 import coil3.request.SuccessResult
@@ -50,8 +54,8 @@ import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.min
+import kotlin.math.pow
 import kotlin.math.sin
-import kotlin.math.sqrt
 
 private val FallbackColors = listOf(
     Color(0xFF3A1C71),
@@ -62,7 +66,11 @@ private val FallbackColors = listOf(
 
 /** The four mesh colours, wrapped so the backdrop can skip recomposition. */
 @Immutable
-data class MeshPalette(val colors: List<Color>)
+data class MeshPalette(
+    val colors: List<Color>,
+    val edge: List<Color> = emptyList(),
+    val light: Boolean = false,
+)
 
 /**
  * The Apple Music "Now Playing" backdrop: four luminous colour blobs sampled
@@ -122,12 +130,32 @@ fun MeshGradientBackground(
      * while — a scroll, the player up over it — and picks it up again after.
      */
     paused: Boolean = false,
+    /**
+     * The two low blobs take the colour of the cover's edge seam ([MeshPalette.edge],
+     * left half and right half) so the bottom of the mesh melts into it. Only for the
+     * full-bleed player; everywhere else the blobs keep their palette colours.
+     */
+    matchSeam: Boolean = false,
 ) {
     val reduceAnimation by PlayerSettings.reduceAnimation.collectAsStateWithLifecycle()
 
-    val tuned = (palette.colors.ifEmpty { FallbackColors } + FallbackColors)
+    // Cover putih/pucat: warna dibuat kalem dan terang (abu kebiruan) seperti
+    // Apple Music, bukan dipaksa gelap pekat yang bentrok dengan cover.
+    val light = palette.light
+    val tunedBase = (palette.colors.ifEmpty { FallbackColors } + FallbackColors)
         .take(4)
-        .map { it.tuned() }
+        .map { if (light) it.tunedLight() else it.tuned() }
+    // Blob 0 (low left) and blob 1 (low right) follow the seam colours.
+    val seamEdge = palette.edge
+    val tuned = if (matchSeam && seamEdge.size >= 2) {
+        val half = seamEdge.size / 2
+        listOf(
+            seamEdge.take(half).seamBlobColor(),
+            seamEdge.drop(half).seamBlobColor(),
+        ) + tunedBase.drop(2)
+    } else {
+        tunedBase
+    }
 
     // Each colour slot crossfades independently when the track (palette) changes,
     // unless "reduce animation" is on, in which case colours snap straight to target.
@@ -141,7 +169,11 @@ fun MeshGradientBackground(
     val animatedColors = tuned.mapIndexed { index, color ->
         animateColorAsState(color, colorSpec, label = "meshColor$index").value
     }
-    val baseColor by animateColorAsState(tuned.first().dimmed(), colorSpec, label = "meshBase")
+    val baseColor by animateColorAsState(
+        if (light) tunedBase.first().dimmedLight() else tunedBase.first().dimmed(),
+        colorSpec,
+        label = "meshBase",
+    )
 
     // Read in the draw lambda, not here: an Animatable read during draw
     // invalidates only the drawing, leaving composition out of the loop.
@@ -190,7 +222,8 @@ fun MeshGradientBackground(
                 scaleY = 1.3f
             }
             .background(baseColor)
-            .blur(blurRadius),
+            .renderedAtLowRes()
+            .blur(blurRadius / BACKDROP_RENDER_DIVISOR),
     ) {
         // Most populous colours first, so they sit low where the cover fades into
         // the backdrop; the minor ones hide behind the artwork at the top.
@@ -201,15 +234,17 @@ fun MeshGradientBackground(
             Offset(0.20f, 0.25f),
         )
         val speeds = listOf(1f, -0.7f, 0.85f, -1.15f)
+        val blobRadius = listOf(0.74f, 0.62f, 0.52f, 0.48f)
+        val blobAlpha = listOf(1.1f, 0.96f, 0.72f, 0.58f)
         val drift = phase.value
 
         animatedColors.forEachIndexed { index, color ->
             val anchor = anchors[index]
             val center = Offset(
-                x = (anchor.x + 0.16f * cos(drift * speeds[index] + index * 1.7f)) * size.width,
-                y = (anchor.y + 0.16f * sin(drift * speeds[index] * 0.9f + index * 2.3f)) * size.height,
+                x = (anchor.x + 0.12f * cos(drift * speeds[index] + index * 1.7f)) * size.width,
+                y = (anchor.y + 0.12f * sin(drift * speeds[index] * 0.9f + index * 2.3f)) * size.height,
             )
-            val radius = size.maxDimension * 0.62f
+            val radius = size.maxDimension * blobRadius[index]
             drawCircle(
                 // Along smootherstep rather than a straight falloff: a straight one
                 // stops dead at the rim, and that corner showed as a ring where each
@@ -217,7 +252,7 @@ fun MeshGradientBackground(
                 brush = Brush.radialGradient(
                     colorStops = Array(FADE_CURVE_STOPS + 1) { i ->
                         val t = i / FADE_CURVE_STOPS.toFloat()
-                        t to color.copy(alpha = BLOB_ALPHA * (1f - smootherStep(t)))
+                        t to color.copy(alpha = (BLOB_ALPHA * blobAlpha[index]).coerceAtMost(1f) * (1f - smootherStep(t)))
                     },
                     center = center,
                     radius = radius,
@@ -232,8 +267,8 @@ fun MeshGradientBackground(
         drawRect(
             brush = Brush.verticalGradient(
                 colors = listOf(
-                    Color.Black.copy(alpha = 0.04f),
-                    Color.Black.copy(alpha = 0.20f),
+                    Color.Black.copy(alpha = if (light) 0f else 0.02f),
+                    Color.Black.copy(alpha = if (light) 0.06f else 0.14f),
                 ),
             ),
         )
@@ -242,6 +277,235 @@ fun MeshGradientBackground(
 
 /** A blob's opacity at its centre. */
 private const val BLOB_ALPHA = 0.85f
+
+/**
+ * Backdrop mesh dan tepi cover digambar pada 1/N ukuran lalu diperbesar. Keduanya
+ * di-blur besar sehingga detail hilang, tetapi RenderEffect blur dijalankan ulang
+ * tiap layar digambar (frame video canvas, animasi minimize/expand). Piksel yang
+ * diproses turun menjadi 1/N^2 dengan tampilan yang nyaris sama.
+ */
+private const val BACKDROP_RENDER_DIVISOR = 4
+
+/** Mengukur anak pada 1/[BACKDROP_RENDER_DIVISOR] ukuran, lalu menskalakannya ke ukuran penuh. */
+private fun Modifier.renderedAtLowRes(): Modifier = layout { measurable, constraints ->
+    val width = constraints.maxWidth
+    val height = constraints.maxHeight
+    val smallWidth = (width / BACKDROP_RENDER_DIVISOR).coerceAtLeast(1)
+    val smallHeight = (height / BACKDROP_RENDER_DIVISOR).coerceAtLeast(1)
+    val placeable = measurable.measure(
+        androidx.compose.ui.unit.Constraints.fixed(smallWidth, smallHeight),
+    )
+    val sx = width.toFloat() / smallWidth
+    val sy = height.toFloat() / smallHeight
+    layout(width, height) {
+        placeable.placeWithLayer(0, 0) {
+            scaleX = sx
+            scaleY = sy
+            transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0f, 0f)
+        }
+    }
+}
+
+/** Average of a stretch of seam colours, used as one blob's colour. */
+private fun List<Color>.seamBlobColor(): Color {
+    val n = size.coerceAtLeast(1)
+    return Color(
+        red = sumOf { it.red.toDouble() }.toFloat() / n,
+        green = sumOf { it.green.toDouble() }.toFloat() / n,
+        blue = sumOf { it.blue.toDouble() }.toFloat() / n,
+    )
+}
+
+/** Share of near-white pixels from which a cover counts as a light one. */
+private const val LIGHT_COVER_SHARE = 0.55f
+
+/** True when the cover is mostly white or very pale, so deep tones would clash with it. */
+internal fun isLightCover(source: ImageBitmap): Boolean {
+    val w = source.width
+    val h = source.height
+    if (w < 8 || h < 8) return false
+    val pixels = source.argbPixels()
+    if (pixels.size != w * h) return false
+    var pale = 0
+    for (p in pixels) {
+        val r = (p shr 16) and 0xFF
+        val g = (p shr 8) and 0xFF
+        val b = p and 0xFF
+        val hi = maxOf(r, g, b)
+        val lo = minOf(r, g, b)
+        if (lo >= 205 && hi - lo <= 40) pale++
+    }
+    return pale >= pixels.size * LIGHT_COVER_SHARE
+}
+
+/** Muted, mid-light version of a swatch: keeps the hue, drops most of the saturation. */
+private fun Color.tunedLight(): Color {
+    val hsl = hsl()
+    hsl[1] = (hsl[1] * 0.45f).coerceIn(0.08f, 0.26f)
+    hsl[2] = 0.44f + 0.12f * hsl[2].coerceIn(0f, 1f)
+    return Color(ColorUtils.HSLToColor(hsl))
+}
+
+private fun Color.dimmedLight(): Color {
+    val hsl = hsl()
+    hsl[2] = 0.38f
+    return Color(ColorUtils.HSLToColor(hsl))
+}
+
+private const val EDGE_BINS = 8
+private const val EDGE_ROWS_SHARE = 0.04f
+private const val EDGE_SIDE_SHARE = 0.08f
+private const val EDGE_MAX_LIGHTNESS = 0.52f
+private const val EDGE_MEAN_MIX = 0.5f
+private const val EDGE_BLUR_DP = 42f
+private const val EDGE_RISE_START = 0.55f
+private const val EDGE_DROP_SHARE = 0.34f
+private const val EDGE_TINT_MIX = 0.3f
+private const val EDGE_SMOOTH_MILLIS = 380f
+
+internal fun edgeColorsOf(original: ImageBitmap): List<Color> {
+    val source = original.withoutLetterbox()
+    val w = source.width
+    val h = source.height
+    if (w < EDGE_BINS * 2 || h < 8) return emptyList()
+    val pixels = source.argbPixels()
+    if (pixels.size != w * h) return emptyList()
+    val rows = (h * EDGE_ROWS_SHARE).toInt().coerceIn(1, h)
+    val side = (w * EDGE_SIDE_SHARE).toInt()
+    val span = w - side * 2
+    val bins = List(EDGE_BINS) { bin ->
+        val from = side + span * bin / EDGE_BINS
+        val stop = (side + span * (bin + 1) / EDGE_BINS).coerceAtLeast(from + 1)
+        var red = 0L
+        var green = 0L
+        var blue = 0L
+        var count = 0
+        for (y in h - rows until h) {
+            for (x in from until stop) {
+                val p = pixels[y * w + x]
+                red += (p shr 16) and 0xFF
+                green += (p shr 8) and 0xFF
+                blue += p and 0xFF
+                count++
+            }
+        }
+        val n = count.coerceAtLeast(1)
+        Color((red / n).toInt(), (green / n).toInt(), (blue / n).toInt())
+    }
+    val mean = Color(
+        (bins.sumOf { it.red.toDouble() } / bins.size).toFloat(),
+        (bins.sumOf { it.green.toDouble() } / bins.size).toFloat(),
+        (bins.sumOf { it.blue.toDouble() } / bins.size).toFloat(),
+    )
+    return bins.map { androidx.compose.ui.graphics.lerp(it, mean, EDGE_MEAN_MIX).edgeTuned() }
+}
+
+private fun Color.edgeTuned(): Color {
+    val lightness = (maxOf(red, green, blue) + minOf(red, green, blue)) / 2f
+    if (lightness <= EDGE_MAX_LIGHTNESS) return copy(alpha = 1f)
+    val scale = EDGE_MAX_LIGHTNESS / lightness
+    return Color(red * scale, green * scale, blue * scale)
+}
+
+@Composable
+fun CoverEdgeBackdrop(
+    edge: List<Color>,
+    seam: () -> Float,
+    modifier: Modifier = Modifier,
+    tint: Color? = null,
+    frame: () -> ImageBitmap? = { null },
+    frozen: Boolean = false,
+) {
+    val reduceAnimation by PlayerSettings.reduceAnimation.collectAsStateWithLifecycle()
+    // Warna tepi dari frame klip yang sedang diputar. Frame dibaca lewat lambda
+    // supaya layar induk tidak ikut recompose setiap frame baru.
+    var liveEdge by remember { mutableStateOf<List<Color>>(emptyList()) }
+    val currentFrame by androidx.compose.runtime.rememberUpdatedState(frame)
+    LaunchedEffect(Unit) {
+        androidx.compose.runtime.snapshotFlow { currentFrame() }.collect { grabbed ->
+            if (grabbed == null) {
+                liveEdge = emptyList()
+                return@collect
+            }
+            val computed = withContext(Dispatchers.Default) {
+                if (isLikelyBlackFrame(grabbed)) emptyList() else edgeColorsOf(grabbed)
+            }
+            if (computed.isNotEmpty()) liveEdge = computed
+        }
+    }
+    val target = remember(edge, liveEdge, tint) {
+        val source = liveEdge.ifEmpty { edge }
+        val mix = tint?.tuned()
+        if (mix == null) {
+            source
+        } else {
+            source.map { androidx.compose.ui.graphics.lerp(it, mix, EDGE_TINT_MIX) }
+        }
+    }
+    // Warna yang benar-benar digambar: mendekati target tiap frame secara
+    // eksponensial, jadi perubahan antar pengambilan frame tidak melompat.
+    val shown = remember { mutableStateOf<List<Color>>(emptyList()) }
+    LaunchedEffect(target, reduceAnimation, frozen) {
+        if (target.size < 2 || reduceAnimation || frozen || shown.value.size != target.size) {
+            shown.value = target
+            return@LaunchedEffect
+        }
+        var last = 0L
+        while (isActive) {
+            val now = androidx.compose.runtime.withFrameNanos { it }
+            val dtNs = if (last == 0L) 16_000_000L else (now - last).coerceAtMost(64_000_000L)
+            last = now
+            val k = 1f - kotlin.math.exp(-(dtNs / 1_000_000f) / EDGE_SMOOTH_MILLIS)
+            val next = shown.value.mapIndexed { i, c ->
+                androidx.compose.ui.graphics.lerp(c, target[i], k)
+            }
+            shown.value = next
+            val settled = next.indices.all { i ->
+                abs(next[i].red - target[i].red) < 0.004f &&
+                    abs(next[i].green - target[i].green) < 0.004f &&
+                    abs(next[i].blue - target[i].blue) < 0.004f
+            }
+            if (settled) {
+                shown.value = target
+                break
+            }
+        }
+    }
+    Canvas(
+        modifier = modifier
+            .fillMaxSize()
+            .renderedAtLowRes()
+            .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+            .blur((EDGE_BLUR_DP / BACKDROP_RENDER_DIVISOR).dp),
+    ) {
+        val drawn = shown.value
+        if (drawn.size < 2) return@Canvas
+        // Canvas ini digambar pada 1/BACKDROP_RENDER_DIVISOR ukuran layar.
+        val seamY = (seam() / BACKDROP_RENDER_DIVISOR).coerceIn(0f, size.height)
+        if (seamY < 1f) return@Canvas
+        val top = seamY * EDGE_RISE_START
+        val bottom = (seamY + size.height * EDGE_DROP_SHARE).coerceAtMost(size.height)
+        if (bottom - top < 1f) return@Canvas
+        val seamAt = ((seamY - top) / (bottom - top)).coerceIn(0.05f, 1f)
+        val riseEnd = seamAt * 0.6f
+        val steps = 8
+        val stops = ArrayList<Pair<Float, Color>>()
+        for (i in 0..steps) {
+            val t = i / steps.toFloat()
+            stops += (riseEnd * t) to Color.Black.copy(alpha = smootherStep(t))
+        }
+        for (i in 0..steps) {
+            val t = i / steps.toFloat()
+            val keep = 1f - smootherStep(t)
+            stops += (seamAt + (1f - seamAt) * t) to Color.Black.copy(alpha = keep * keep)
+        }
+        drawRect(brush = Brush.horizontalGradient(colors = drawn, startX = 0f, endX = size.width))
+        drawRect(
+            brush = Brush.verticalGradient(colorStops = stops.toTypedArray(), startY = top, endY = bottom),
+            blendMode = BlendMode.DstIn,
+        )
+    }
+}
 
 /**
  * How long each palette in a [cyclingMeshPalette] is held, which is also how
@@ -305,6 +569,27 @@ private val artworkPaletteCache = object : LinkedHashMap<String, MeshPalette>(32
 }
 
 /**
+ * Fills [artworkPaletteCache] for [imageUrl] ahead of time, with the same
+ * request and the same maths as [rememberArtworkColors], so the palette is
+ * already there when that cover appears. Call on Main, like the cache's
+ * other writers.
+ */
+internal suspend fun prefetchArtworkPalette(context: PlatformContext, imageUrl: String) {
+    if (artworkPaletteCache.containsKey(imageUrl)) return
+    val request = ImageRequest.Builder(context)
+        .data(imageUrl)
+        .size(128)
+        .forPixelAccess()
+        .build()
+    val bitmap = (SingletonImageLoader.get(context).execute(request) as? SuccessResult)
+        ?.image?.toImageBitmap() ?: return
+    val computed = withContext(Dispatchers.Default) {
+        MeshPalette(paletteOf(bitmap), edgeColorsOf(bitmap), isLightCover(bitmap))
+    }
+    artworkPaletteCache[imageUrl] = computed
+}
+
+/**
  * Loads the artwork with Coil (software bitmap, thumbnail-sized) and pulls a
  * 4-colour palette out of it. Recomputes when [imageUrl] changes.
  *
@@ -336,7 +621,9 @@ fun rememberArtworkColors(imageUrl: String?, canvasFrame: ImageBitmap? = null): 
             .build()
         val result = SingletonImageLoader.get(context).execute(request)
         val bitmap = (result as? SuccessResult)?.image?.toImageBitmap() ?: return@LaunchedEffect
-        val computed = MeshPalette(withContext(Dispatchers.Default) { paletteOf(bitmap) })
+        val computed = withContext(Dispatchers.Default) {
+            MeshPalette(paletteOf(bitmap), edgeColorsOf(bitmap), isLightCover(bitmap))
+        }
         artworkPaletteCache[imageUrl] = computed
         palette = computed
     }
@@ -347,8 +634,9 @@ fun rememberArtworkColors(imageUrl: String?, canvasFrame: ImageBitmap? = null): 
         // ExoPlayer decodes real content).  A dark sleeve will still exceed the
         // threshold because compression noise pushes mean luminance above ~12.
         if (isLikelyBlackFrame(frame)) return@LaunchedEffect
-        val colors = withContext(Dispatchers.Default) { paletteOf(frame) }
-        palette = MeshPalette(colors)
+        palette = withContext(Dispatchers.Default) {
+            MeshPalette(paletteOf(frame), edgeColorsOf(frame), isLightCover(frame))
+        }
     }
     return palette
 }
@@ -378,7 +666,7 @@ fun artworkMeshColors(bitmap: ImageBitmap): List<Color> = paletteOf(bitmap)
  * derived from the art's own colours rather than borrowed.
  */
 private fun paletteOf(source: ImageBitmap): List<Color> {
-    val bitmap = source.bottomWeighted()
+    val bitmap = source.withoutLetterbox().bottomWeighted()
     fun swatchesOf(clearFilters: Boolean): List<Color> {
         val all = paletteSwatches(bitmap, 24, clearFilters)
         val total = all.sumOf { it.population }.coerceAtLeast(1)
@@ -416,7 +704,7 @@ private const val MIN_SWATCH_SHARE = 0.03f
 private fun swatchScore(rgb: Int, share: Float): Float {
     val hsl = FloatArray(3).also { ColorUtils.colorToHSL(rgb, it) }
     val vividness = hsl[1] * (1f - abs(2f * hsl[2] - 1f))
-    return sqrt(share) * (0.25f + vividness)
+    return share.pow(0.6f) * (0.3f + vividness)
 }
 
 /** Drop near-duplicates, so the four blobs don't collapse into one wash. */
@@ -449,6 +737,44 @@ private const val BOTTOM_PALETTE_SHARE = 0.4f
 
 /** How many extra times that foot is counted, so the colours track where the cover meets the backdrop. */
 private const val BOTTOM_PALETTE_COPIES = 1
+
+/** Brightest channel a letterbox bar pixel may have and still count as black. */
+private const val LETTERBOX_MAX_CHANNEL = 14
+
+/**
+ * YouTube's 4:3 thumbnails (`hqdefault`, `sddefault`) carry black bars above and
+ * below the real 16:9 picture, and the player crops them away. Colours must come
+ * from what is shown: left in, the bottom rows read as black and the seam, and
+ * the mesh blobs matched to it, come out black. Only trimmed when a bar is on
+ * both sides, so a dark cover with a black foot is left alone.
+ */
+private fun ImageBitmap.withoutLetterbox(): ImageBitmap {
+    val w = width
+    val h = height
+    if (w < 8 || h < 16) return this
+    val pixels = argbPixels()
+    if (pixels.size != w * h) return this
+    fun rowIsBar(y: Int): Boolean {
+        var dark = 0
+        val base = y * w
+        for (x in 0 until w) {
+            val p = pixels[base + x]
+            if (maxOf((p shr 16) and 0xFF, (p shr 8) and 0xFF, p and 0xFF) <= LETTERBOX_MAX_CHANNEL) dark++
+        }
+        return dark >= w * 98 / 100
+    }
+    var top = 0
+    while (top < h / 3 && rowIsBar(top)) top++
+    var bottom = 0
+    while (bottom < h / 3 && rowIsBar(h - 1 - bottom)) bottom++
+    val minBar = (h * 4 / 100).coerceAtLeast(2)
+    if (top < minBar || bottom < minBar) return this
+    // One row of margin each side: JPEG blends the bar into the picture at the edge.
+    val from = top + 1
+    val until = h - bottom - 1
+    if (until - from < 8) return this
+    return imageBitmapOf(pixels.copyOfRange(from * w, until * w), w, until - from)
+}
 
 /**
  * The same picture with its bottom rows repeated, so the quantiser sees more of
@@ -488,14 +814,14 @@ private fun Color.hsl(): FloatArray =
 private fun Color.tuned(): Color {
     val hsl = FloatArray(3)
     ColorUtils.colorToHSL(toArgb(), hsl)
-    hsl[1] = if (hsl[1] < 0.12f) hsl[1] else (hsl[1] * 0.85f).coerceIn(0.35f, 0.62f)
-    hsl[2] = 0.16f + 0.16f * hsl[2].coerceIn(0f, 1f)
+    hsl[1] = if (hsl[1] < 0.12f) hsl[1] else (hsl[1] * 1.15f).coerceIn(0.48f, 0.80f)
+    hsl[2] = 0.20f + 0.16f * hsl[2].coerceIn(0f, 1f)
     return Color(ColorUtils.HSLToColor(hsl))
 }
 
 private fun Color.dimmed(): Color {
     val hsl = FloatArray(3)
     ColorUtils.colorToHSL(toArgb(), hsl)
-    hsl[2] = 0.12f
+    hsl[2] = 0.14f
     return Color(ColorUtils.HSLToColor(hsl))
 }

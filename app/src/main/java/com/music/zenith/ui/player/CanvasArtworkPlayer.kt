@@ -10,6 +10,7 @@ import android.graphics.Paint
 import android.graphics.PorterDuff
 import android.graphics.PorterDuffXfermode
 import android.graphics.RenderEffect
+import android.graphics.RuntimeShader
 import android.graphics.Shader
 import android.graphics.SurfaceTexture
 import android.os.Build
@@ -69,6 +70,23 @@ import kotlin.math.roundToInt
 import java.util.Locale
 
 private const val TAG = "CanvasArtworkPlayer"
+
+/**
+ * How far the clip's bottom dissolve is lifted at the left and right edges,
+ * as a share of the fade height. The centre keeps the video's bottom, so the
+ * boundary reads as a V, as in Apple Music. Android 13+ only.
+ */
+private val CLIP_FADE_CURVE: Float get() = CanvasFadeTuning.effectiveCurve()
+
+/** Share of the old fade height that is kept, so the dissolve starts a little lower. */
+private val CLIP_FADE_HEIGHT_SCALE: Float get() = CanvasFadeTuning.effectiveHeight()
+
+/**
+ * Kekuatan kurva fade bawah klip. 1 = smootherstep asli. Makin besar, alpha turun
+ * lebih cepat dengan ekor lebih panjang di dalam band yang SAMA, jadi fade terasa
+ * lebih kuat dan halus tanpa menggeser batas blur ke atas.
+ */
+private val CLIP_FADE_POWER: Float get() = CanvasFadeTuning.power.floatValue
 
 /**
  * How long a clip gets to paint itself onto a surface it was just handed back
@@ -218,6 +236,14 @@ internal fun AndroidCanvasArtworkPlayer(
     bottomFadeEndPx: Float? = null,
     /** Blur radius in px, applied as a RenderEffect on the TextureView's own node (API 31+). */
     blurPx: () -> Float = { 0f },
+    /** Pengali [bottomFade] yang dibaca tiap frame, untuk fade yang ikut animasi. */
+    bottomFadeScale: () -> Float = { 1f },
+    /**
+     * 0..1: seberapa jauh klip portrait yang di-contain sudah tumbuh menjadi crop
+     * layar penuh. Dibaca tiap frame supaya perubahan contain -> cover mengikuti
+     * progres panel, bukan berganti mode dalam satu frame.
+     */
+    fillProgress: () -> Float = { 0f },
     /**
      * Halts decoding for the length of a caller-driven transition — the sleeve
      * collapsing into the queue or lyrics panel and back — rather than only at
@@ -260,6 +286,7 @@ internal fun AndroidCanvasArtworkPlayer(
     val currentPortraitRevealBounds by rememberUpdatedState(portraitRevealBounds)
     val currentPresentationAlpha by rememberUpdatedState(presentationAlpha)
     val currentPausedForTransition by rememberUpdatedState(pausedForTransition)
+    val currentFillProgress by rememberUpdatedState(fillProgress)
     val reportAspect by rememberUpdatedState(onAspectRatioChanged)
     val currentStartPositionMs by rememberUpdatedState(startPositionMs)
     val currentResumeDelayMs by rememberUpdatedState(resumeDelayMs)
@@ -319,10 +346,14 @@ internal fun AndroidCanvasArtworkPlayer(
                 val aspect = if (width.isFinite() && width > 0f && videoSize.height > 0) {
                     width / videoSize.height
                 } else 0f
+                // Ukuran "tidak diketahui" sesaat (surface diganti di tengah transisi) tidak
+                // boleh menghapus matriks crop: video akan tampak gepeng dan blur hilang.
+                // Klip baru sudah mereset aspect lewat LaunchedEffect(url).
+                if (aspect <= 0f && clipAspect > 0f) return
                 if (aspect != clipAspect) rendered = false
                 clipAspect = aspect
                 reportAspect(aspect)
-                textureView?.applyContentTransform(clipAspect, currentContentMode, currentAlignPortraitTop)
+                textureView?.applyContentTransform(clipAspect, currentContentMode, currentAlignPortraitTop, currentFillProgress())
             }
 
             override fun onPlayerError(error: PlaybackException) {
@@ -583,6 +614,10 @@ internal fun AndroidCanvasArtworkPlayer(
                         height: Int,
                     ) {
                         delegate?.onSurfaceTextureSizeChanged(surface, width, height)
+                        // Matriks crop dihitung ulang seketika, bukan menunggu update berikutnya.
+                        textureView?.applyContentTransform(
+                            clipAspect, currentContentMode, currentAlignPortraitTop, currentFillProgress(),
+                        )
                         if (currentContentMode == CanvasContentMode.FIT_PORTRAIT && clipAspect in 0f..1f) {
                             rendered = false
                         }
@@ -619,7 +654,7 @@ internal fun AndroidCanvasArtworkPlayer(
                         // still artwork until its aspect and transform are ready.
                         if (!rendered) {
                             val transformed = textureView?.applyContentTransform(
-                                clipAspect, currentContentMode, currentAlignPortraitTop,
+                                clipAspect, currentContentMode, currentAlignPortraitTop, currentFillProgress(),
                             ) == true
                             val portrait = currentContentMode == CanvasContentMode.FIT_PORTRAIT &&
                                 clipAspect > 0f && clipAspect < 1f
@@ -635,6 +670,13 @@ internal fun AndroidCanvasArtworkPlayer(
                             }
                         }
                     }
+                }
+            }
+            texture.addOnLayoutChangeListener { v, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
+                if (right - left != oldRight - oldLeft || bottom - top != oldBottom - oldTop) {
+                    (v as TextureView).applyContentTransform(
+                        clipAspect, currentContentMode, currentAlignPortraitTop, currentFillProgress(),
+                    )
                 }
             }
             textureView = texture
@@ -667,17 +709,28 @@ internal fun AndroidCanvasArtworkPlayer(
             // closing into the mini player, and each pass built a fresh matrix,
             // gradient and three RenderEffects for a picture that hadn't
             // moved — and re-setting the effect makes the node rebuild it.
-            if (applied.transformDiffers(clipAspect, contentMode, alignPortraitTop, view.width, view.height)) {
-                view.applyContentTransform(clipAspect, contentMode, alignPortraitTop)
+            // Crop penuh tanpa fade bawah tidak punya margin transparan: opaque menghindari
+            // buffer setengah transparan yang tampak sebagai garis hitam saat blur berubah.
+            val wantOpaque = contentMode == CanvasContentMode.CROP && bottomFade <= 0.001f
+            if (view.isOpaque != wantOpaque) view.isOpaque = wantOpaque
+            val fill = fillProgress().coerceIn(0f, 1f)
+            if (applied.transformDiffers(clipAspect, contentMode, alignPortraitTop, view.width, view.height, fill)) {
+                view.applyContentTransform(clipAspect, contentMode, alignPortraitTop, fill)
             }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 // Read here so the blur follows the panel's progress every frame.
-                val blur = blurPx().let { if (it < 0.5f) 0f else it }
-                if (applied.fadeDiffers(bottomFade, bounds, bottomFadeEndPx, blur)) {
-                    view.setBottomFade(bottomFade, bounds, bottomFadeEndPx, blur)
+                // Dibulatkan per 2px: RenderEffect tidak dibuat ulang tiap frame animasi,
+                // sehingga layer blur tidak ter-render ulang di tengah frame decoder baru.
+                val blur = (blurPx() * CanvasFadeTuning.blurScale.floatValue)
+                    .let { if (it < 0.5f) 0f else (it / 2f).roundToInt() * 2f }
+                val fadeNow = bottomFade * bottomFadeScale().coerceIn(0f, 1f)
+                // Ujung fade ikut turun mengikuti dasar klip yang tumbuh memenuhi view.
+                val fadeEnd = bottomFadeEndPx?.let { it + (bounds.height - it) * fill }
+                if (applied.fadeDiffers(fadeNow, bounds, fadeEnd, blur)) {
+                    view.setBottomFade(fadeNow, bounds, fadeEnd, blur)
                 }
             } else {
-                frame.fadeFraction = bottomFade
+                frame.fadeFraction = bottomFade * bottomFadeScale().coerceIn(0f, 1f)
                 frame.fadeEndPx = bottomFadeEndPx
             }
         },
@@ -729,6 +782,7 @@ private fun TextureView.captureAt(
             }
         } finally {
             setTransform(viewTransform)
+            invalidate()
         }
         if (raw == null) return null
         val frame = shownFrame(raw, clipAspect, contentMode, alignPortraitTop)
@@ -827,8 +881,24 @@ private fun TextureView.applyContentTransform(
     clipAspect: Float,
     contentMode: CanvasContentMode,
     alignPortraitTop: Boolean,
+    fill: Float = 0f,
 ): Boolean {
-    val matrix = contentMatrix(width, height, clipAspect, contentMode, alignPortraitTop)
+    val matrix = contentMatrix(width, height, clipAspect, contentMode, alignPortraitTop, fill)?.also { m ->
+        // Geser Y positif: video ikut membesar ke bawah (zoom dari atas) agar
+        // ada gambar yang bisa dilarutkan di bawah dasar klip aslinya.
+        val extra = CanvasFadeTuning.offsetDp.floatValue * resources.displayMetrics.density
+        if (extra > 0.5f && alignPortraitTop &&
+            contentMode == CanvasContentMode.FIT_PORTRAIT && clipAspect < 1f
+        ) {
+            val v = FloatArray(9)
+            m.getValues(v)
+            val bottom = v[Matrix.MSCALE_Y] * height
+            if (bottom > 1f) {
+                val s = (bottom + extra) / bottom
+                m.postScale(s, s, width / 2f, 0f)
+            }
+        }
+    }
     if (matrix == null) {
         setTransform(Matrix())
         return false
@@ -849,6 +919,7 @@ private fun contentMatrix(
     clipAspect: Float,
     contentMode: CanvasContentMode,
     alignPortraitTop: Boolean,
+    fill: Float = 0f,
 ): Matrix? {
     if (width <= 0 || height <= 0 || !clipAspect.isFinite() || clipAspect <= 0f) return null
     val viewAspect = width.toFloat() / height
@@ -856,8 +927,8 @@ private fun contentMatrix(
     val pivotY = if (alignPortraitTop && contentMode == CanvasContentMode.FIT_PORTRAIT && clipAspect < 1f) {
         0f
     } else height / 2f
-    return Matrix().apply {
-        val fit = contentMode == CanvasContentMode.FIT_PORTRAIT && clipAspect < 1f
+    val fit = contentMode == CanvasContentMode.FIT_PORTRAIT && clipAspect < 1f
+    val base = Matrix().apply {
         if (fit && clipAspect > viewAspect) {
             setScale(1f, viewAspect / clipAspect, pivotX, pivotY)
         } else if (fit) {
@@ -868,6 +939,17 @@ private fun contentMatrix(
             setScale(1f, viewAspect / clipAspect, pivotX, pivotY)
         }
     }
+    if (!fit || fill <= 0.001f) return base
+    // Klip portrait yang di-contain tumbuh menjadi crop layar penuh: interpolasi kedua
+    // matriks supaya gambar meluncur, bukan melompat saat mode berganti.
+    val cover = contentMatrix(width, height, clipAspect, CanvasContentMode.CROP, false) ?: return base
+    val from = FloatArray(9)
+    val to = FloatArray(9)
+    base.getValues(from)
+    cover.getValues(to)
+    val t = fill.coerceAtMost(1f)
+    for (i in 0 until 9) from[i] += (to[i] - from[i]) * t
+    return Matrix().apply { setValues(from) }
 }
 
 /**
@@ -908,7 +990,9 @@ private fun TextureView.setBottomFade(
     endPx: Float?,
     blurPx: Float = 0f,
 ) {
-    val endY = endPx?.coerceIn(0f, bounds.height.toFloat()) ?: bounds.height.toFloat()
+    val offsetPx = CanvasFadeTuning.offsetDp.floatValue * resources.displayMetrics.density
+    val endY = ((endPx ?: bounds.height.toFloat()) + offsetPx)
+        .coerceIn(0f, bounds.height.toFloat())
     // The blur lives on the view's own RenderNode, like the fade: a Compose
     // blur layer around a TextureView leaves its frames sharp. Blur first,
     // then the fade mask, so the edge dissolves the blurred picture.
@@ -923,17 +1007,30 @@ private fun TextureView.setBottomFade(
     }
     // Along smootherstep, as the still sleeve's banner dissolves, so the clip
     // and a still of it standing in for it end the same way.
-    val gradient = LinearGradient(
-        0f,
-        endY * (1f - fraction.coerceAtMost(1f)),
-        0f,
-        endY,
-        IntArray(FADE_CURVE_STOPS + 1) { i ->
-            android.graphics.Color.argb(1f - smootherStep(i / FADE_CURVE_STOPS.toFloat()), 0f, 0f, 0f)
-        },
-        FloatArray(FADE_CURVE_STOPS + 1) { i -> i / FADE_CURVE_STOPS.toFloat() },
-        Shader.TileMode.CLAMP,
-    )
+    val fadeH = (endY * fraction.coerceAtMost(1f) * CLIP_FADE_HEIGHT_SCALE).coerceAtLeast(1f)
+    val gradient: Shader = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        curvedFadeShader(bounds.width.toFloat(), endY, fadeH, (fadeH + endY * 0.15f) * CLIP_FADE_CURVE)
+    } else {
+        LinearGradient(
+            0f,
+            endY - fadeH,
+            0f,
+            endY,
+            IntArray(FADE_CURVE_STOPS + 1) { i ->
+                android.graphics.Color.argb(
+                    Math.pow(
+                        (1f - smootherStep(i / FADE_CURVE_STOPS.toFloat())).toDouble(),
+                        CLIP_FADE_POWER.toDouble(),
+                    ).toFloat(),
+                    0f,
+                    0f,
+                    0f,
+                )
+            },
+            FloatArray(FADE_CURVE_STOPS + 1) { i -> i / FADE_CURVE_STOPS.toFloat() },
+            Shader.TileMode.CLAMP,
+        )
+    }
     // createOffsetEffect(0, 0) is the identity effect over the node's own
     // content, which is the only way to name "what this view drew" as the
     // destination of a blend.
@@ -945,6 +1042,37 @@ private fun TextureView.setBottomFade(
         ),
     )
 }
+
+/**
+ * The curved bottom dissolve as an AGSL alpha mask, in the view's own pixels.
+ * Each column's smootherstep band ends [lift] higher the further it is from
+ * the centre (a parabola), so the fade boundary dips in the middle.
+ */
+private const val CURVED_FADE_AGSL = """
+uniform float width;
+uniform float endY;
+uniform float fadeH;
+uniform float lift;
+uniform float power;
+uniform float curveExp;
+half4 main(float2 p) {
+    float u = clamp(p.x / width, 0.0, 1.0) * 2.0 - 1.0;
+    float t = clamp((p.y - (endY - fadeH - lift * pow(abs(u), curveExp))) / fadeH, 0.0, 1.0);
+    float s = t * t * t * (t * (t * 6.0 - 15.0) + 10.0);
+    return half4(0.0, 0.0, 0.0, pow(1.0 - s, power));
+}
+"""
+
+@RequiresApi(Build.VERSION_CODES.TIRAMISU)
+private fun curvedFadeShader(width: Float, endY: Float, fadeH: Float, lift: Float): RuntimeShader =
+    RuntimeShader(CURVED_FADE_AGSL).apply {
+        setFloatUniform("width", width.coerceAtLeast(1f))
+        setFloatUniform("endY", endY)
+        setFloatUniform("fadeH", fadeH.coerceAtLeast(1f))
+        setFloatUniform("lift", lift)
+        setFloatUniform("power", CLIP_FADE_POWER)
+        setFloatUniform("curveExp", CanvasFadeTuning.curveExp.floatValue.coerceAtLeast(0.5f))
+    }
 
 /**
  * The pre-[Build.VERSION_CODES.S] bottom fade: the same dissolve
@@ -971,11 +1099,14 @@ private class AppliedLook {
     private var alignTop = false
     private var width = -1
     private var height = -1
+    private var fillT = Float.NaN
+    private var offsetT = Float.NaN
 
     private var fade = Float.NaN
     private var fadeBounds = IntSize(-1, -1)
     private var fadeEnd: Float? = Float.NaN
     private var fadeBlur = Float.NaN
+    private var fadeTune = 0
 
     fun transformDiffers(
         clipAspect: Float,
@@ -983,20 +1114,28 @@ private class AppliedLook {
         alignPortraitTop: Boolean,
         viewWidth: Int,
         viewHeight: Int,
+        fill: Float = 0f,
     ): Boolean {
         if (clipAspect == aspect && contentMode == mode && alignPortraitTop == alignTop &&
-            viewWidth == width && viewHeight == height
+            viewWidth == width && viewHeight == height && fill == fillT &&
+            CanvasFadeTuning.offsetDp.floatValue == offsetT
         ) return false
+        offsetT = CanvasFadeTuning.offsetDp.floatValue
         aspect = clipAspect
         mode = contentMode
         alignTop = alignPortraitTop
         width = viewWidth
         height = viewHeight
+        fillT = fill
         return true
     }
 
     fun fadeDiffers(fraction: Float, bounds: IntSize, endPx: Float?, blur: Float = 0f): Boolean {
-        if (fraction == fade && bounds == fadeBounds && endPx == fadeEnd && blur == fadeBlur) return false
+        val tune = CanvasFadeTuning.signature()
+        if (fraction == fade && bounds == fadeBounds && endPx == fadeEnd && blur == fadeBlur &&
+            tune == fadeTune
+        ) return false
+        fadeTune = tune
         fade = fraction
         fadeBounds = bounds
         fadeEnd = endPx
@@ -1104,6 +1243,8 @@ internal fun AndroidCanvasVideo(spec: CanvasVideoSpec, modifier: Modifier) {
         bottomFade = spec.bottomFade,
         bottomFadeEndPx = spec.bottomFadeEndPx,
         blurPx = spec.blurPx,
+        bottomFadeScale = spec.bottomFadeScale,
+        fillProgress = spec.fillProgress,
         pausedForTransition = spec.pausedForTransition,
         resumeDelayMs = spec.resumeDelayMs,
         startPositionMs = spec.startPositionMs,
