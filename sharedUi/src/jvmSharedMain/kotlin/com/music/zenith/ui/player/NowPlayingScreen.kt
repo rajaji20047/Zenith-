@@ -322,6 +322,12 @@ private const val MESH_REFRESH_MS = 3_000L
  */
 private const val LIVE_BLUR_REFRESH_MS = 160L
 
+/** Legacy mesh only tints the cover edge off the clip: a slow readback is enough. */
+private const val LEGACY_MESH_EDGE_REFRESH_MS = 480L
+
+/** Longer than the mesh's 3.5s colour fade, so the fade can finish and the blur can rest. */
+private const val LEGACY_MESH_PALETTE_REFRESH_MS = 6_000L
+
 /** Longest edge of a live blur frame: it is blurred and stretched, so small is enough. */
 private const val LIVE_BLUR_CAPTURE_PX = 96
 
@@ -656,6 +662,9 @@ private const val DOCK_RIDE_SHARE = 1f
 
 /** Blur radius (dp) and dim of a Spotify Canvas kept playing behind the lyrics and queue. */
 private const val CANVAS_PANEL_BLUR_DP = 28f
+
+/** Percobaan ambil frame terakhir klip saat panel dibuka (satu per frame) sebelum menyerah. */
+private const val PANEL_FRAME_GRAB_ATTEMPTS = 8
 private const val CANVAS_PANEL_DIM = 0.35f
 
 /** How far the static card cover trails the panel's progress while docking; 1 = in step, higher = more gap. */
@@ -1271,7 +1280,7 @@ fun NowPlayingScreen(
     val liveReduceMotion by PlayerSettings.reduceAnimation.collectAsStateWithLifecycle()
     val meshRefreshMs: Long? = when {
         liveReduceMotion -> MESH_REFRESH_MS
-        legacyMesh -> LIVE_BLUR_REFRESH_MS
+        legacyMesh -> LEGACY_MESH_EDGE_REFRESH_MS
         liveReduceBlur -> MESH_REFRESH_MS
         else -> LIVE_BLUR_REFRESH_MS
     }
@@ -1281,7 +1290,7 @@ fun NowPlayingScreen(
     val acceptCanvasFrame: (ImageBitmap) -> Unit = { frame ->
         canvasEdgeFrame = frame
         val nowMs = System.nanoTime() / 1_000_000L
-        if (!legacyMesh || canvasFrame == null || nowMs - meshFrameClock[0] >= MESH_REFRESH_MS) {
+        if (!legacyMesh || canvasFrame == null || nowMs - meshFrameClock[0] >= LEGACY_MESH_PALETTE_REFRESH_MS) {
             meshFrameClock[0] = nowMs
             canvasFrame = frame
         }
@@ -1728,10 +1737,10 @@ fun NowPlayingScreen(
         }
     }
     val fullBleedSetting by PlayerSettings.fullBleedArtwork.collectAsStateWithLifecycle()
-    // Lagu tipe video yang tidak punya canvas hanya punya frame 16:9 sebagai
-    // cover. Dibentangkan full screen hasilnya buruk, jadi tetap jadi kartu
-    // walau pengaturan full-bleed menyala. Dengan canvas, aturannya tidak berubah.
-    val fullBleedArt = fullBleedSetting && !(song.isVideo && canvas == null)
+    // Full-bleed hanya diblokir saat klip video benar-benar tampil di tempat
+    // cover (videoMode). Lagu video dengan cover diam (still video covers) atau
+    // tanpa dukungan video kini ikut pengaturan full-bleed seperti lagu biasa.
+    val fullBleedArt = fullBleedSetting && !(videoMode && canvas == null)
     // Full-bleed is a phone idiom. What the width has to rule out is a player
     // running a foot wider than the column of controls under it — edge to edge
     // meaning "a picture, and separately some controls" rather than "the
@@ -1799,10 +1808,27 @@ fun NowPlayingScreen(
     // legacy di belakang panel; klip sendiri sudah berhenti pada frame itu.
     var canvasPanelFrame by remember(canvas?.url) { mutableStateOf<ImageBitmap?>(null) }
     LaunchedEffect(lyricsOpen || queueOpen, canvas?.url) {
-        if (lyricsOpen || queueOpen) {
-            val grabbed = (fullFrameGrab.grab ?: canvasFrameGrab.grab)?.invoke()
-            if (grabbed != null) canvasPanelFrame = grabbed
+        if (!(lyricsOpen || queueOpen)) return@LaunchedEffect
+        // Ambil frame terakhir klip langsung saat panel dibuka. Bila pembaca belum
+        // siap, mengembalikan null, atau yang terbaca masih frame hitam (surface baru
+        // dibuat ulang), coba lagi di frame berikutnya, bukan menyerah dan membiarkan
+        // klip tampil tajam tanpa blur. Frame hitam dipakai hanya bila semua percobaan
+        // gagal, supaya canvas yang memang gelap tetap mendapat blur.
+        var fallback: ImageBitmap? = null
+        var attempt = 0
+        while (attempt < PANEL_FRAME_GRAB_ATTEMPTS) {
+            val grabbed = fullFrameGrab.grab?.invoke() ?: canvasFrameGrab.grab?.invoke()
+            if (grabbed != null) {
+                if (!isLikelyBlackFrame(grabbed)) {
+                    canvasPanelFrame = grabbed
+                    return@LaunchedEffect
+                }
+                fallback = grabbed
+            }
+            attempt++
+            androidx.compose.runtime.withFrameNanos { }
         }
+        if (fallback != null) canvasPanelFrame = fallback
     }
     // Frame beku dibuang saat player diam tanpa panel, supaya buka panel/geser
     // antrean berikutnya tidak memakai frame basi dari sesi sebelumnya.
@@ -2411,6 +2437,31 @@ fun NowPlayingScreen(
     fun stillTakesOver(): Boolean = still() != null && CanvasStills.fresh &&
         !(liveCanvasPanels && (lyricsOpen || queueOpen || clipHeldForPanels)) &&
         (collapseStarted || dockMoving || lyricsOpen || queueOpen || queueDragging || !canvasRendered)
+    // Live blur panel aktif: klip tetap jadi latar blur, tetapi yang turun ke header
+    // adalah frame pause-nya (satu konten), lalu melebur ke cover asli di ujung gerakan.
+    fun panelStillLeads(): Boolean = liveCanvasPanels && !clipFullscreen && heroMode &&
+        still() != null && CanvasStills.fresh &&
+        (collapseStarted || lyricsOpen || queueOpen || queueDragging)
+    // Frame pertama yang dibawa kartu saat player mulai bergerak ke mini player diambil
+    // sinkron di frame yang sama, sebelum klip dijeda. Tanpa ini sleeve tak punya frame
+    // selama beberapa frame awal dan jatuh ke thumbnail. Salinan sebenarnya (dengan posisi
+    // klip yang tepat) tetap menggantikannya begitu siap.
+    val stillGrabbedForMove = remember { BooleanArray(1) }
+    SideEffect {
+        val clipUrl = stillClip?.url
+        val atRest = !dockMoving && !collapseStarted && !queueDragging && !lyricsOpen && !queueOpen
+        if (atRest) stillGrabbedForMove[0] = false
+        if (!atRest && !stillGrabbedForMove[0] && clipUrl != null) {
+            stillGrabbedForMove[0] = true
+            val grabbed = canvasFrameGrab.grab?.invoke()
+            if (grabbed != null) {
+                val last = CanvasStills.current?.takeIf { it.url == clipUrl }
+                CanvasStills.current = CanvasStill(clipUrl, grabbed, last?.positionMs ?: 0L)
+                CanvasStills.songKey = stillSongKey
+                CanvasStills.fresh = true
+            }
+        }
+    }
     // A portrait still is the clip's whole picture, not the banner's square:
     // top-aligned across the player's width, as the clip is contained, and as
     // tall. Read off the still, which is there before a reopened clip knows
@@ -3054,6 +3105,7 @@ fun NowPlayingScreen(
                     rememberFullArtworkBlurImage(
                         imageUrl = null,
                         liveFrame = canvasPanelFrame,
+                        rejectBlackFrame = false,
                     )
                 }
                 // Spotify layar penuh, live blur off: alas panel HANYA blur frame beku
@@ -3134,6 +3186,9 @@ fun NowPlayingScreen(
                         driftMillis = 20_000,
                         colorFadeMillis = 3_500,
                         matchSeam = (fullBleedArt || canvasHero) && heroMode && !lyricsOpen && !queueOpen && !queueShowing,
+                        // Klip sedang tampil atau player sedang bergerak (minimize/expand):
+                        // blob diam supaya blur layar penuh tidak digambar ulang tiap frame.
+                        paused = (canvas != null && canvasRendered) || dockMoving || collapseStarted,
                         modifier = Modifier.graphicsLayer { alpha = 1f - fullArtworkBackdropAlpha },
                     )
                     // Sambungan tepi cover tetap tampil di lagu ber-canvas (canvasHero)
@@ -3218,6 +3273,7 @@ fun NowPlayingScreen(
                                 (dockMoving && CanvasFadeTuning.pausesWhileDocking()) ||
                                 queueDragging ||
                                 (collapseStarted && !(liveCanvasPanels && (lyricsOpen || queueOpen))) ||
+                                (liveCanvasPanels && !clipFullscreen && (lyricsOpen || queueOpen) && !collapseDone) ||
                                 (overlayOpen.value && !clipFullscreen),
                             // Spotify's 9:16 Canvas is the phone background, so it
                             // covers every edge. Other providers retain the contained
@@ -3265,7 +3321,7 @@ fun NowPlayingScreen(
                             // still is never shown there, so a per-frame PixelCopy loop would
                             // only stall the render thread and delay the blur.
                             captureStill = stillMoving && !clipFullscreen &&
-                                !(liveCanvasPanels && (lyricsOpen || queueOpen) && !dockMoving),
+                                !(liveCanvasPanels && collapseDone && (lyricsOpen || queueOpen) && !dockMoving),
                             onStillCaptured = onStillCaptured,
                             onResumed = onClipResumed,
                             frameGrab = if (clipFullscreen) fullFrameGrab else canvasFrameGrab,
@@ -4507,13 +4563,16 @@ fun NowPlayingScreen(
                                             if (clipFullscreen) {
                                                 smootherStep(((p() - 0.4f) / 0.6f).coerceIn(0f, 1f))
                                             } else {
-                                                // Klip non-Spotify ikut bertahan di belakang panel; cover
-                                                // baru muncul saat mengecil jadi header, bukan menutupi klip
-                                                // begitu panel dibuka.
-                                                maxOf(
-                                                    smootherStep(((p() - 0.4f) / 0.6f).coerceIn(0f, 1f)),
-                                                    1f - canvasCover.floatValue,
-                                                )
+                                                // Klip non-Spotify ikut bertahan di belakang panel sebagai
+                                                // latar blur; sleeve membawa frame pause-nya ke header.
+                                                if (panelStillLeads()) {
+                                                    1f
+                                                } else {
+                                                    maxOf(
+                                                        smootherStep(((p() - 0.4f) / 0.6f).coerceIn(0f, 1f)),
+                                                        1f - canvasCover.floatValue,
+                                                    )
+                                                }
                                             }
                                         } else if (stillTakesOver()) 1f
                                         else if (heroClip != null) 1f - canvasCover.floatValue
@@ -4779,8 +4838,16 @@ fun NowPlayingScreen(
                                             } else {
                                                 0f
                                             }
-                                            if (swap > 0f) {
-                                                thumbLayer.alpha = swap
+                                            // Di ujung gerakan ke header lirik/queue, frame pause
+                                            // melebur ke cover asli; arah sebaliknya saat kembali.
+                                            val panelSwap = if (art.loaded && heroMode && canvas != null && !clipFullscreen) {
+                                                smootherStep(((p() - 0.7f) / 0.3f).coerceIn(0f, 1f))
+                                            } else {
+                                                0f
+                                            }
+                                            val blend = maxOf(swap, panelSwap)
+                                            if (blend > 0f) {
+                                                thumbLayer.alpha = blend
                                                 thumbLayer.record { this@drawWithContent.drawContent() }
                                                 drawLayer(thumbLayer)
                                             }
@@ -5644,6 +5711,8 @@ Spacer(Modifier.width(12.dp))
                                     onRevealPlayer = { queueControlsOpen = true },
                                     onHidePlayer = { queueControlsOpen = false },
                                     bottomFade = if (lyricStripEnabled) 28.dp else 14.dp,
+                                    // Tanpa strip lirik panel diukur 36dp lebih tinggi dari slotnya.
+                                    bottomInset = if (lyricStripEnabled) 0.dp else 36.dp,
                                     modifier = Modifier.weight(1f),
                                 )
                             }

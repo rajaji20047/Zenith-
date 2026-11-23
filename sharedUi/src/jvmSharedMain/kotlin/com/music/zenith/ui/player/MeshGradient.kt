@@ -29,6 +29,7 @@ import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.layout.layout
 import coil3.compose.LocalPlatformContext
 import com.music.zenith.ui.graphics.FADE_CURVE_STOPS
 import com.music.zenith.ui.graphics.forPixelAccess
@@ -222,7 +223,8 @@ fun MeshGradientBackground(
                 scaleY = 1.3f
             }
             .background(baseColor)
-            .blur(blurRadius),
+            .renderedAtLowRes()
+            .blur(blurRadius / BACKDROP_RENDER_DIVISOR),
     ) {
         // Most populous colours first, so they sit low where the cover fades into
         // the backdrop; the minor ones hide behind the artwork at the top.
@@ -276,6 +278,34 @@ fun MeshGradientBackground(
 
 /** A blob's opacity at its centre. */
 private const val BLOB_ALPHA = 0.85f
+
+/**
+ * Backdrop mesh dan tepi cover digambar pada 1/N ukuran lalu diperbesar. Keduanya
+ * di-blur besar sehingga detail hilang, tetapi RenderEffect blur dijalankan ulang
+ * tiap layar digambar (frame video canvas, animasi minimize/expand). Piksel yang
+ * diproses turun menjadi 1/N^2 dengan tampilan yang nyaris sama.
+ */
+private const val BACKDROP_RENDER_DIVISOR = 4
+
+/** Mengukur anak pada 1/[BACKDROP_RENDER_DIVISOR] ukuran, lalu menskalakannya ke ukuran penuh. */
+private fun Modifier.renderedAtLowRes(): Modifier = layout { measurable, constraints ->
+    val width = constraints.maxWidth
+    val height = constraints.maxHeight
+    val smallWidth = (width / BACKDROP_RENDER_DIVISOR).coerceAtLeast(1)
+    val smallHeight = (height / BACKDROP_RENDER_DIVISOR).coerceAtLeast(1)
+    val placeable = measurable.measure(
+        androidx.compose.ui.unit.Constraints.fixed(smallWidth, smallHeight),
+    )
+    val sx = width.toFloat() / smallWidth
+    val sy = height.toFloat() / smallHeight
+    layout(width, height) {
+        placeable.placeWithLayer(0, 0) {
+            scaleX = sx
+            scaleY = sy
+            transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0f, 0f)
+        }
+    }
+}
 
 /** Average of a stretch of seam colours, used as one blob's colour. */
 private fun List<Color>.seamBlobColor(): Color {
@@ -334,7 +364,8 @@ private const val EDGE_DROP_SHARE = 0.34f
 private const val EDGE_TINT_MIX = 0.3f
 private const val EDGE_SMOOTH_MILLIS = 380f
 
-internal fun edgeColorsOf(source: ImageBitmap): List<Color> {
+internal fun edgeColorsOf(original: ImageBitmap): List<Color> {
+    val source = original.withoutLetterbox()
     val w = source.width
     val h = source.height
     if (w < EDGE_BINS * 2 || h < 8) return emptyList()
@@ -444,12 +475,14 @@ fun CoverEdgeBackdrop(
     Canvas(
         modifier = modifier
             .fillMaxSize()
+            .renderedAtLowRes()
             .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
-            .blur(EDGE_BLUR_DP.dp),
+            .blur((EDGE_BLUR_DP / BACKDROP_RENDER_DIVISOR).dp),
     ) {
         val drawn = shown.value
         if (drawn.size < 2) return@Canvas
-        val seamY = seam().coerceIn(0f, size.height)
+        // Canvas ini digambar pada 1/BACKDROP_RENDER_DIVISOR ukuran layar.
+        val seamY = (seam() / BACKDROP_RENDER_DIVISOR).coerceIn(0f, size.height)
         if (seamY < 1f) return@Canvas
         val top = seamY * EDGE_RISE_START
         val bottom = (seamY + size.height * EDGE_DROP_SHARE).coerceAtMost(size.height)
@@ -634,7 +667,7 @@ fun artworkMeshColors(bitmap: ImageBitmap): List<Color> = paletteOf(bitmap)
  * derived from the art's own colours rather than borrowed.
  */
 private fun paletteOf(source: ImageBitmap): List<Color> {
-    val bitmap = source.bottomWeighted()
+    val bitmap = source.withoutLetterbox().bottomWeighted()
     fun swatchesOf(clearFilters: Boolean): List<Color> {
         val all = paletteSwatches(bitmap, 24, clearFilters)
         val total = all.sumOf { it.population }.coerceAtLeast(1)
@@ -705,6 +738,44 @@ private const val BOTTOM_PALETTE_SHARE = 0.4f
 
 /** How many extra times that foot is counted, so the colours track where the cover meets the backdrop. */
 private const val BOTTOM_PALETTE_COPIES = 1
+
+/** Brightest channel a letterbox bar pixel may have and still count as black. */
+private const val LETTERBOX_MAX_CHANNEL = 14
+
+/**
+ * YouTube's 4:3 thumbnails (`hqdefault`, `sddefault`) carry black bars above and
+ * below the real 16:9 picture, and the player crops them away. Colours must come
+ * from what is shown: left in, the bottom rows read as black and the seam, and
+ * the mesh blobs matched to it, come out black. Only trimmed when a bar is on
+ * both sides, so a dark cover with a black foot is left alone.
+ */
+private fun ImageBitmap.withoutLetterbox(): ImageBitmap {
+    val w = width
+    val h = height
+    if (w < 8 || h < 16) return this
+    val pixels = argbPixels()
+    if (pixels.size != w * h) return this
+    fun rowIsBar(y: Int): Boolean {
+        var dark = 0
+        val base = y * w
+        for (x in 0 until w) {
+            val p = pixels[base + x]
+            if (maxOf((p shr 16) and 0xFF, (p shr 8) and 0xFF, p and 0xFF) <= LETTERBOX_MAX_CHANNEL) dark++
+        }
+        return dark >= w * 98 / 100
+    }
+    var top = 0
+    while (top < h / 3 && rowIsBar(top)) top++
+    var bottom = 0
+    while (bottom < h / 3 && rowIsBar(h - 1 - bottom)) bottom++
+    val minBar = (h * 4 / 100).coerceAtLeast(2)
+    if (top < minBar || bottom < minBar) return this
+    // One row of margin each side: JPEG blends the bar into the picture at the edge.
+    val from = top + 1
+    val until = h - bottom - 1
+    if (until - from < 8) return this
+    return imageBitmapOf(pixels.copyOfRange(from * w, until * w), w, until - from)
+}
 
 /**
  * The same picture with its bottom rows repeated, so the quantiser sees more of
