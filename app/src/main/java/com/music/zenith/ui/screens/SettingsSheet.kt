@@ -183,6 +183,7 @@ import com.music.zenith.playback.AudioCache
 import com.music.zenith.ui.player.fullBleedArtworkAvailable
 import androidx.compose.runtime.produceState
 import com.music.zenith.data.canvas.CanvasCache
+import com.music.zenith.data.canvas.CanvasProvider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -212,7 +213,7 @@ fun SettingsScreen(
     onEqualizer: () -> Unit,
     onOpenReplay: () -> Unit,
     onLyricsSources: () -> Unit,
-    onTranslationLanguage: () -> Unit,
+    onAiTranslate: () -> Unit,
     onSources: () -> Unit,
     onListenTogether: () -> Unit,
     onSpotifyCanvasAuth: () -> Unit,
@@ -1988,7 +1989,7 @@ fun SettingsScreen(
                     )
                 }
                 val translationLanguageTitle = stringResource(R.string.translation_language)
-                row(translationLanguageTitle, "lyrics", "translate") {
+                row(translationLanguageTitle, "lyrics", "translate", "ai", "gemini", "groq", "openrouter") {
                     SettingsRow(
                         icon = SfIcons.Translate,
                         title = translationLanguageTitle,
@@ -2001,9 +2002,10 @@ fun SettingsScreen(
                             )
                         },
                         trailing = { Chevron() },
-                        onClick = onTranslationLanguage,
+                        onClick = onAiTranslate,
                     )
                 }
+
             }
             val canvasLiveBlurTitle = stringResource(R.string.canvas_live_blur_panels)
             row(canvasLiveBlurTitle, "canvas", "blur", "lyrics", "queue", "player") {
@@ -2083,6 +2085,8 @@ fun SettingsScreen(
                 )
             }
         }
+
+        if (section == SettingsCategory.ABOUT) AboutContent(version = version)
 
         // Read after every group above has had its turn at the query, which is
         // what makes this an accurate "nothing here" rather than a guess.
@@ -3253,6 +3257,7 @@ enum class SettingsCategory(@param:StringRes val title: Int) {
     YOUR_DATA(R.string.your_data),
     LANGUAGE(R.string.language),
     ADVANCED(R.string.advanced_options),
+    ABOUT(R.string.about_app),
     ;
 
     val icon: ImageVector
@@ -3268,6 +3273,7 @@ enum class SettingsCategory(@param:StringRes val title: Int) {
             YOUR_DATA -> SfIcons.YourData
             LANGUAGE -> SfIcons.Language
             ADVANCED -> SfIcons.Advanced
+            ABOUT -> SfIcons.Info
         }
 }
 
@@ -4308,7 +4314,9 @@ fun SettingsChoicePage(
                     SettingsRow(
                         icon = SfIcons.Reorder,
                         title = stringResource(R.string.canvas_provider_order),
-                        subtitle = canvasOrder.joinToString(" › ") { it.label },
+                        subtitle = canvasOrder
+                            .filter { it != CanvasProvider.VIVI }
+                            .joinToString(" › ") { it.label },
                         enabled = animatedCanvas,
                         trailing = { Chevron() },
                         onClick = onCanvasProviders,

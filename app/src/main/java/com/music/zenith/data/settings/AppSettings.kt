@@ -14,7 +14,11 @@ import androidx.media3.common.Player
 import com.music.zenith.auth.AuthStore
 import com.music.zenith.data.canvas.CanvasProvider
 import com.music.zenith.data.canvas.SpotifyToken
+import com.music.zenith.data.lyrics.AiProvider
+import com.music.zenith.data.lyrics.AiProviderConfig
+import com.music.zenith.data.lyrics.AiTranslateConfig
 import com.music.zenith.data.lyrics.LyricsSource
+import com.music.zenith.data.lyrics.parseAiKeys
 import com.music.zenith.data.model.HOME_SLOT_MOODS
 import com.music.zenith.data.model.homeShelfKey
 import com.music.zenith.data.model.HOME_SLOT_TOP_PICKS
@@ -519,6 +523,12 @@ enum class SongSort {
     DEFAULT,
     TITLE_ASC,
     TITLE_DESC,
+
+    /** Artist A to Z, then album, then the running order. */
+    ARTIST_ASC,
+
+    /** Album A to Z, then the running order — a release stays in its own track order. */
+    ALBUM_ASC,
     DATE_ADDED_ASC,
     DATE_ADDED_DESC,
 }
@@ -916,6 +926,9 @@ object AppSettings {
     /** Shows the Zenith mark on the shared lyrics card. */
     val lyricsCardLogo = MutableStateFlow(true)
 
+    /** Shows the playing track's quality (Dolby Atmos, Hi-Res Lossless, Lossless) under the artist on the shared lyrics card. */
+    val lyricsCardQuality = MutableStateFlow(true)
+
     /** Removes music videos from Home, plus any row left with nothing else in it. */
     val hideHomeVideos = MutableStateFlow(false)
 
@@ -1007,6 +1020,14 @@ object AppSettings {
      * happened to be reading the day the setting was written.
      */
     val translationLanguage = MutableStateFlow("")
+
+    /**
+     * Lyrics translation through AI providers (Gemini, Groq, OpenRouter), in
+     * priority order. The API keys live in the encrypted [AuthStore]; the
+     * switches, models and order are plain prefs. Off, or without any key, the
+     * built-in translation is used exactly as before.
+     */
+    val aiTranslate = MutableStateFlow(AiTranslateConfig())
 
     /**
      * Plays a looping video behind the cover art on the player when one is
@@ -1672,6 +1693,7 @@ object AppSettings {
         hideHomeRecents.value = prefs.getBoolean(KEY_HIDE_HOME_RECENTS, false)
         hideHomeBranding.value = prefs.getBoolean(KEY_HIDE_HOME_BRANDING, false)
         lyricsCardLogo.value = prefs.getBoolean(KEY_LYRICS_CARD_LOGO, true)
+        lyricsCardQuality.value = prefs.getBoolean(KEY_LYRICS_CARD_QUALITY, true)
         hideHomeVideos.value = prefs.getBoolean(KEY_HIDE_HOME_VIDEOS, false)
         hideHomeTopPicks.value = prefs.getBoolean(KEY_HIDE_HOME_TOP_PICKS, false)
         hideHomeMoods.value = prefs.getBoolean(KEY_HIDE_HOME_MOODS, false)
@@ -1754,6 +1776,7 @@ object AppSettings {
         lyricsSparkle.value = prefs.getBoolean(KEY_LYRICS_SPARKLE, true)
         lyricsOffsetByTrack = readLyricsOffsetByTrack()
         translationLanguage.value = prefs.getString(KEY_TRANSLATION_LANGUAGE, "").orEmpty()
+        aiTranslate.value = readAiTranslate()
         if (highPerformanceMode.value) {
             reduceAnimation.value = false
             reduceDynamicBlur.value = false
@@ -2302,6 +2325,11 @@ object AppSettings {
         prefs.edit().putBoolean(KEY_LYRICS_CARD_LOGO, value).apply()
     }
 
+    fun setLyricsCardQuality(value: Boolean) {
+        lyricsCardQuality.value = value
+        prefs.edit().putBoolean(KEY_LYRICS_CARD_QUALITY, value).apply()
+    }
+
     fun setHideHomeBranding(value: Boolean) {
         hideHomeBranding.value = value
         prefs.edit().putBoolean(KEY_HIDE_HOME_BRANDING, value).apply()
@@ -2718,6 +2746,62 @@ object AppSettings {
         prefs.edit().putString(KEY_TRANSLATION_LANGUAGE, value).apply()
     }
 
+    private fun readAiTranslate(): AiTranslateConfig {
+        val saved = prefs.getString(KEY_AI_ORDER, "").orEmpty()
+            .split(',')
+            .mapNotNull { AiProvider.fromId(it.trim()) }
+            .distinct()
+        val order = saved + AiProvider.entries.filterNot { it in saved }
+        return AiTranslateConfig(
+            enabled = prefs.getBoolean(KEY_AI_ENABLED, false),
+            providers = order.map { provider ->
+                AiProviderConfig(
+                    provider = provider,
+                    enabled = prefs.getBoolean("$KEY_AI_PREFIX${provider.id}_enabled", true),
+                    model = prefs.getString("$KEY_AI_PREFIX${provider.id}_model", "").orEmpty(),
+                    keys = parseAiKeys(authStore.aiKeys(provider.id).orEmpty()),
+                )
+            },
+        )
+    }
+
+    private fun editAiProvider(provider: AiProvider, change: (AiProviderConfig) -> AiProviderConfig) {
+        val current = aiTranslate.value
+        aiTranslate.value = current.copy(
+            providers = current.providers.map { if (it.provider == provider) change(it) else it },
+        )
+    }
+
+    fun setAiTranslateEnabled(value: Boolean) {
+        aiTranslate.value = aiTranslate.value.copy(enabled = value)
+        prefs.edit().putBoolean(KEY_AI_ENABLED, value).apply()
+    }
+
+    fun setAiProviderEnabled(provider: AiProvider, value: Boolean) {
+        editAiProvider(provider) { it.copy(enabled = value) }
+        prefs.edit().putBoolean("$KEY_AI_PREFIX${provider.id}_enabled", value).apply()
+    }
+
+    /** Blank goes back to the provider's default model. */
+    fun setAiProviderModel(provider: AiProvider, value: String) {
+        val model = value.trim()
+        editAiProvider(provider) { it.copy(model = model) }
+        prefs.edit().putString("$KEY_AI_PREFIX${provider.id}_model", model).apply()
+    }
+
+    /** [raw] may hold several keys separated by commas, spaces or new lines; blank removes them all. */
+    fun setAiProviderKeys(provider: AiProvider, raw: String) {
+        val keys = parseAiKeys(raw)
+        authStore.setAiKeys(provider.id, keys.joinToString("\n").ifEmpty { null })
+        editAiProvider(provider) { it.copy(keys = keys) }
+    }
+
+    fun setAiProviderOrder(order: List<AiProvider>) {
+        val byProvider = aiTranslate.value.providers.associateBy { it.provider }
+        aiTranslate.value = aiTranslate.value.copy(providers = order.mapNotNull { byProvider[it] })
+        prefs.edit().putString(KEY_AI_ORDER, order.joinToString(",") { it.id }).apply()
+    }
+
     fun setSyncedLyrics(value: Boolean) {
         syncedLyrics.value = value
         prefs.edit().putBoolean(KEY_SYNCED_LYRICS, value).apply()
@@ -2839,11 +2923,6 @@ object AppSettings {
     fun setSpotifyCanvasAutoHide(value: Boolean) {
         spotifyCanvasAutoHide.value = value
         prefs.edit().putBoolean(KEY_SPOTIFY_CANVAS_AUTO_HIDE, value).apply()
-    }
-
-    fun setPrioritizeSpotifyCanvas(value: Boolean) {
-        prioritizeSpotifyCanvas.value = value
-        prefs.edit().putBoolean(KEY_PRIORITIZE_SPOTIFY_CANVAS, value).apply()
     }
 
     fun setCanvasProviderOrder(value: List<CanvasProvider>) {
@@ -3564,6 +3643,7 @@ object AppSettings {
     private const val KEY_HIDE_HOME_RECENTS = "hide_home_recents"
     private const val KEY_HIDE_HOME_BRANDING = "hide_home_branding"
     private const val KEY_LYRICS_CARD_LOGO = "lyrics_card_logo"
+    private const val KEY_LYRICS_CARD_QUALITY = "lyrics_card_quality"
     private const val KEY_HIDE_HOME_VIDEOS = "hide_home_videos"
     private const val KEY_HIDE_HOME_TOP_PICKS = "hide_home_top_picks"
     private const val KEY_HIDE_HOME_MOODS = "hide_home_moods"
@@ -3630,6 +3710,9 @@ object AppSettings {
     private const val KEY_LYRICS_OFFSET_BY_TRACK = "lyrics_offset_by_track"
     private const val MAX_LYRICS_OFFSET_TRACKS = 5000
     private const val KEY_TRANSLATION_LANGUAGE = "translation_language"
+    private const val KEY_AI_ENABLED = "ai_translate_enabled"
+    private const val KEY_AI_ORDER = "ai_translate_order"
+    private const val KEY_AI_PREFIX = "ai_translate_"
     private const val KEY_ANIMATED_CANVAS = "animated_canvas"
     private const val KEY_CANVAS_OVER_CELLULAR = "canvas_over_cellular"
     private const val KEY_SPOTIFY_CANVAS_AUTO_HIDE = "spotify_canvas_auto_hide"

@@ -41,6 +41,15 @@ interface PlayerHost {
      */
     fun cachedCanvasOnDisk(song: Song): CanvasArtwork? = null
 
+    /** Drops every cached canvas answer and clip for [song]. Debug panel only. */
+    fun forgetCanvas(song: Song) {}
+
+    /** Setelan fade canvas per sumber yang tersimpan; hanya untuk panel debug. */
+    fun loadCanvasTuning(): String? = null
+
+    /** Menyimpan setelan fade canvas per sumber agar bertahan setelah app ditutup. */
+    fun saveCanvasTuning(text: String) {}
+
     /** Looks a Canvas up for [song]; null is the normal answer. */
     suspend fun canvasFor(song: Song): CanvasArtwork?
 
@@ -68,6 +77,9 @@ interface PlayerHost {
 
     /** The heights the playing music video offers, and which one is held. */
     val musicVideoQuality: StateFlow<MusicVideoQualityUi> get() = NoVideoQuality
+
+    /** Music videos shown over another version's audio, by the id of that audio. */
+    val musicVideoCompanions: StateFlow<Map<String, String>> get() = NoCompanions
 
     /** Holds the picture at [height] from now on, or lets it choose with null. Remembered. */
     fun setMusicVideoQuality(height: Int?) = Unit
@@ -172,6 +184,8 @@ private val NoCast = MutableStateFlow(CastUi())
 private val DefaultVideoAspect = MutableStateFlow(16f / 9f)
 
 private val NoVideoQuality = MutableStateFlow(MusicVideoQualityUi())
+
+private val NoCompanions = MutableStateFlow<Map<String, String>>(emptyMap())
 
 /** What the video quality box draws — the web player's VideoQuality, by the same rules. */
 data class MusicVideoQualityUi(

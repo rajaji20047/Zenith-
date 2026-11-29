@@ -119,6 +119,18 @@ class AndroidPlayerHost(context: Context) : PlayerHost {
 
     override fun cachedCanvasOnDisk(song: Song): CanvasArtwork? = CanvasRepository.cachedOnDisk(song)
 
+    override fun forgetCanvas(song: Song) = CanvasRepository.forget(song)
+
+    override fun loadCanvasTuning(): String? =
+        app.getSharedPreferences("canvas_tuning", Context.MODE_PRIVATE).getString("values", null)
+
+    override fun saveCanvasTuning(text: String) {
+        app.getSharedPreferences("canvas_tuning", Context.MODE_PRIVATE)
+            .edit()
+            .putString("values", text)
+            .apply()
+    }
+
     override suspend fun canvasFor(song: Song): CanvasArtwork? = CanvasRepository.canvasFor(song)
 
     @Composable
@@ -135,6 +147,8 @@ class AndroidPlayerHost(context: Context) : PlayerHost {
     override val musicVideoAspect: StateFlow<Float> get() = MusicVideoEngine.aspect
 
     override val musicVideoQuality: StateFlow<MusicVideoQualityUi> get() = MusicVideoEngine.quality
+
+    override val musicVideoCompanions: StateFlow<Map<String, String>> get() = MusicVideoEngine.companions
 
     override fun setMusicVideoQuality(height: Int?) = MusicVideoEngine.setQuality(height)
 
