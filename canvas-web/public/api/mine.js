@@ -1,5 +1,6 @@
 const crypto = require("crypto");
 const { guard } = require("./_guard");
+const { isMaintenance } = require("./_maintenance");
 
 const PROJECT_ID = "zenith-canvas-17133";
 const FS = "https://firestore.googleapis.com/v1/projects/" + PROJECT_ID + "/databases/(default)/documents";
@@ -71,9 +72,39 @@ function str(field) {
   return field && field.stringValue !== undefined ? field.stringValue : "";
 }
 
+function fold(text) {
+  return String(text || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase()
+    .replace(/[^\p{L}\p{N}]/gu, "");
+}
+
+const findCache = new Map();
+
+async function loadAll(token, coll) {
+  const hit = findCache.get(coll);
+  if (hit && Date.now() - hit.at < 30000) return hit.rows;
+  const r = await fetch(FS + ":runQuery", {
+    method: "POST",
+    headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" },
+    body: JSON.stringify({ structuredQuery: { from: [{ collectionId: coll }], limit: 1000 } }),
+    signal: AbortSignal.timeout(8000)
+  });
+  if (!r.ok) throw new Error("firestore query " + r.status);
+  const rows = [];
+  for (const row of await r.json()) {
+    if (!row.document) continue;
+    rows.push({ id: row.document.name.split("/").pop(), f: row.document.fields || {} });
+  }
+  findCache.set(coll, { at: Date.now(), rows });
+  return rows;
+}
+
 module.exports = async (req, res) => {
   res.setHeader("Cache-Control", "no-store");
   if (!guard(req, res, "mine", 30, 60 * 1000)) return;
+  if (await isMaintenance(req)) {
+    res.status(503).json({ error: "maintenance" });
+    return;
+  }
   if (req.method !== "POST") {
     res.status(405).json({ error: "method_not_allowed" });
     return;
@@ -95,8 +126,57 @@ module.exports = async (req, res) => {
       res.status(200).json({ admin: await isAdmin(session.uid) });
       return;
     }
+    if (body.action === "find") {
+      if (!(await isAdmin(session.uid))) {
+        res.status(403).json({ error: "forbidden" });
+        return;
+      }
+      const type = String(body.type || "");
+      const q = fold(String(body.q || "").slice(0, 80));
+      if (type === "signature" || type === "album") {
+        const out = [];
+        for (const r of await loadAll(token, "artworks")) {
+          const f = r.f;
+          if (str(f.kind) !== type) continue;
+          if (q && !(fold(str(f.artist)).includes(q) || fold(str(f.album)).includes(q) || fold(str(f.uname)).includes(q))) continue;
+          out.push({
+            id: r.id,
+            kind: str(f.kind),
+            artist: str(f.artist),
+            album: str(f.album),
+            url: str(f.url),
+            status: str(f.status),
+            uid: str(f.uid),
+            uname: str(f.uname),
+            createdAt: f.createdAt && f.createdAt.timestampValue ? f.createdAt.timestampValue : ""
+          });
+        }
+        out.sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
+        res.status(200).json({ items: out.slice(0, 60) });
+        return;
+      }
+      if (type === "user") {
+        const users = new Map();
+        for (const coll of ["canvases", "artworks"]) {
+          for (const r of await loadAll(token, coll)) {
+            const uid = str(r.f.uid);
+            if (!uid) continue;
+            const u = users.get(uid) || { uid, name: "", canvases: 0, artworks: 0 };
+            if (!u.name) u.name = str(r.f.uname);
+            u[coll] += 1;
+            users.set(uid, u);
+          }
+        }
+        const out = [...users.values()].filter((u) => !q || fold(u.name).includes(q) || u.uid.includes(q));
+        out.sort((a, b) => (b.canvases + b.artworks) - (a.canvases + a.artworks));
+        res.status(200).json({ items: out.slice(0, 60) });
+        return;
+      }
+      res.status(400).json({ error: "bad_type" });
+      return;
+    }
     let queryUid = String(session.uid);
-    if (body.action === "user") {
+    if (body.action === "user" || (body.action === "artworks" && body.uid)) {
       const target = String(body.uid || "");
       if (!/^\d{1,20}$/.test(target)) {
         res.status(400).json({ error: "bad_uid" });
@@ -110,12 +190,13 @@ module.exports = async (req, res) => {
     }
     if (body.action === "delete") {
       const id = String(body.id || "");
+      const coll = body.coll === "artworks" ? "artworks" : "canvases";
       if (!/^[A-Za-z0-9]{10,40}$/.test(id) || !process.env.SUPABASE_SECRET_KEY) {
         res.status(400).json({ error: "bad_id" });
         return;
       }
       const dh = { Authorization: "Bearer " + token, "Content-Type": "application/json" };
-      const found = await fetch(FS + "/canvases/" + id, { headers: dh, signal: AbortSignal.timeout(8000) });
+      const found = await fetch(FS + "/" + coll + "/" + id, { headers: dh, signal: AbortSignal.timeout(8000) });
       if (found.status === 404) {
         res.status(404).json({ error: "not_found" });
         return;
@@ -128,19 +209,61 @@ module.exports = async (req, res) => {
         return;
       }
       const gone = await fetch(
-        FS + "/canvases/" + id + "?currentDocument.updateTime=" + encodeURIComponent(doc.updateTime),
+        FS + "/" + coll + "/" + id + "?currentDocument.updateTime=" + encodeURIComponent(doc.updateTime),
         { method: "DELETE", headers: dh, signal: AbortSignal.timeout(8000) }
       );
       if (!gone.ok) throw new Error("firestore delete " + gone.status);
+      findCache.clear();
+      if (coll === "artworks") {
+        await fetch(FS + "/meta/artworks?updateMask.fieldPaths=v", {
+          method: "PATCH",
+          headers: dh,
+          body: JSON.stringify({ fields: { v: { stringValue: String(Date.now()) } } }),
+          signal: AbortSignal.timeout(8000)
+        }).catch(() => {});
+      }
       const fileName = str(df.url).split("/").pop();
-      if (/^\d+-[0-9a-f-]{36}\.mp4$/.test(fileName)) {
-        await fetch(SUPABASE_URL + "/storage/v1/object/canvas/" + fileName, {
+      if (/^\d+-[0-9a-f-]{36}\.(mp4|png|gif)$/.test(fileName)) {
+        await fetch(SUPABASE_URL + "/storage/v1/object/" + (coll === "artworks" ? "artwork" : "canvas") + "/" + fileName, {
           method: "DELETE",
           headers: { apikey: process.env.SUPABASE_SECRET_KEY },
           signal: AbortSignal.timeout(8000)
         });
       }
       res.status(200).json({ ok: true });
+      return;
+    }
+    if (body.action === "artworks") {
+      const ar = await fetch(FS + ":runQuery", {
+        method: "POST",
+        headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" },
+        body: JSON.stringify({
+          structuredQuery: {
+            from: [{ collectionId: "artworks" }],
+            where: { fieldFilter: { field: { fieldPath: "uid" }, op: "EQUAL", value: { stringValue: queryUid } } },
+            limit: 100
+          }
+        }),
+        signal: AbortSignal.timeout(8000)
+      });
+      if (!ar.ok) throw new Error("firestore query " + ar.status);
+      const arows = await ar.json();
+      const mineArt = [];
+      for (const row of arows) {
+        if (!row.document) continue;
+        const f = row.document.fields || {};
+        mineArt.push({
+          id: row.document.name.split("/").pop(),
+          kind: str(f.kind),
+          artist: str(f.artist),
+          album: str(f.album),
+          url: str(f.url),
+          status: str(f.status),
+          createdAt: f.createdAt && f.createdAt.timestampValue ? f.createdAt.timestampValue : ""
+        });
+      }
+      mineArt.sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
+      res.status(200).json({ items: mineArt });
       return;
     }
     const r = await fetch(FS + ":runQuery", {

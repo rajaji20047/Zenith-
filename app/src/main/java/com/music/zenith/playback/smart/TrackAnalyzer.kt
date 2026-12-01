@@ -207,6 +207,12 @@ class TrackAnalyzer(private val context: Context, private val cache: AudioCache)
     /** Tracks already asked of the shared analysis server this session; see [fetchRemoteOnce]. */
     private val remoteAttempted = ConcurrentHashMap.newKeySet<String>()
 
+    /** "Artist - Title" of each requested track, sent along with an upload so the shared table is readable. */
+    private val labels = ConcurrentHashMap<String, String>()
+
+    /** Where each track's current result came from: "server", "cache" or "phone". See [originOf]. */
+    private val origins = ConcurrentHashMap<String, String>()
+
     /** Results that survive the process, so a track is measured once and stays measured. */
     private val store = AnalysisStore { context.filesDir }
 
@@ -278,6 +284,14 @@ class TrackAnalyzer(private val context: Context, private val cache: AudioCache)
     fun analysisFor(trackId: String): TrackAnalysis = results[trackId] ?: TrackAnalysis(trackId = trackId)
 
     /**
+     * Where the usable analysis of [trackId] came from, for stats for nerds:
+     * "server" (shared analysis cache), "cache" (restored from this phone's
+     * disk) or "phone" (measured here). Null while there is no usable result.
+     */
+    fun originOf(trackId: String): String? =
+        if (results[trackId]?.isUsable == true) origins[trackId] else null
+
+    /**
      * Salinan YouTube selalu boleh. Salinan playback (`#alt`) hanya jadi cadangan
      * saat unduhan YouTube gagal; durasinya tetap dicek sebelum dipakai.
      */
@@ -290,9 +304,14 @@ class TrackAnalyzer(private val context: Context, private val cache: AudioCache)
 
     private val lastNotes = ConcurrentHashMap<String, String>()
 
-    /** Mencatat ke Copy Log hanya saat alasannya berubah, supaya tidak tiap tick. */
+    /** Pasangan track + alasan yang sudah tercatat, supaya alasan yang bergantian tidak membanjiri log. */
+    private val loggedNotes = ConcurrentHashMap.newKeySet<String>()
+
+    /** Mencatat ke Copy Log sekali per alasan per lagu, supaya tidak tiap tick. */
     private fun note(trackId: String, reason: String) {
-        if (lastNotes.put(trackId, reason) != reason) {
+        lastNotes[trackId] = reason
+        if (loggedNotes.size > 2_000) loggedNotes.clear()
+        if (loggedNotes.add("$trackId|$reason")) {
             TrackLog.d(TAG, "analysis $trackId: $reason", about = trackId)
         }
     }
@@ -323,7 +342,7 @@ class TrackAnalyzer(private val context: Context, private val cache: AudioCache)
         executor.execute {
             val stored = store.load(trackId) ?: return@execute
             Log.d(TAG, "Restored analysis for $trackId: bpm=${stored.bpm} conf=${stored.beatConfidence}")
-            results.putIfAbsent(trackId, stored)
+            if (results.putIfAbsent(trackId, stored) == null) origins[trackId] = "cache"
         }
     }
 
@@ -350,8 +369,17 @@ class TrackAnalyzer(private val context: Context, private val cache: AudioCache)
                 if (!store.isShared(trackId)) uploadRemote(trackId, analysisUri)
                 return@execute
             }
-            val text = AnalysisServer.fetch(videoId, store.schemaVersion) ?: return@execute
-            val remote = store.adopt(trackId, text, expectedDuration = durationSeconds) ?: return@execute
+            val text = AnalysisServer.fetch(videoId, store.schemaVersion)
+            if (text == null) {
+                note(trackId, "shared server has no analysis (404, timeout or error)")
+                return@execute
+            }
+            val remote = store.adopt(trackId, text, expectedDuration = durationSeconds)
+            if (remote == null) {
+                note(trackId, "shared analysis rejected (bad data or duration mismatch)")
+                return@execute
+            }
+            origins[trackId] = "server"
             results[trackId] = remote
             store.markShared(trackId)
             provisional.remove(trackId)
@@ -372,7 +400,9 @@ class TrackAnalyzer(private val context: Context, private val cache: AudioCache)
         val videoId = analysisUri.getQueryParameter("v")?.takeIf { it.isNotBlank() } ?: return
         val text = store.rawJson(trackId) ?: return
         sourceResolutionScope.launch {
-            if (AnalysisServer.upload(videoId, store.schemaVersion, text)) store.markShared(trackId)
+            val ok = AnalysisServer.upload(videoId, store.schemaVersion, text, labels[trackId])
+            if (ok) store.markShared(trackId)
+            note(trackId, "upload to shared server ok=$ok")
         }
     }
 
@@ -444,8 +474,9 @@ class TrackAnalyzer(private val context: Context, private val cache: AudioCache)
      * to wait for and nothing to escalate through. See [LocalAudioSource] for
      * why that needed saying at all.
      */
-    fun request(trackId: String, uri: Uri, durationSeconds: Double) {
+    fun request(trackId: String, uri: Uri, durationSeconds: Double, title: String? = null) {
         if (trackId.isBlank()) return
+        if (!title.isNullOrBlank()) labels[trackId] = title
         // Before anything else this would spend: [analysisUriFor] alone can put
         // a catalogue match on the network for a track the party will never
         // mix. See [stopped].
@@ -609,6 +640,7 @@ class TrackAnalyzer(private val context: Context, private val cache: AudioCache)
                     val whole = outcome.analysis
                     note(trackId, "full pass ok=${whole != null} decodedShort=${outcome.decodedShort}")
                     if (whole != null) {
+                        origins[trackId] = "phone (full)"
                         results[trackId] = whole
                         provisional.remove(trackId)
                         shortDecodes.remove(trackId)
@@ -649,6 +681,7 @@ class TrackAnalyzer(private val context: Context, private val cache: AudioCache)
                     )
                     if (head != null) {
                         provisional.add(trackId)
+                        origins[trackId] = "phone (partial)"
                         results[trackId] = head
                     }
                 }
