@@ -505,6 +505,11 @@
     <string name="add_module_source">Tambah sumber modul</string>
     <string name="add_module_source_detail">Arahkan Zenith ke modul web Mochy atau layanan yang kompatibel</string>
     <string name="module_source_url_description">Tempel alamat layanan modul — root-nya, atau manifest.json-nya. Zenith membaca apa yang bisa dicari dan diputar, lalu meminta lagu lewat HTTP biasa.</string>
+    <string name="refresh_all">Segarkan semua</string>
+    <string name="refresh_all_detail">Memeriksa ulang setiap sumber dan menghapus hasil yang di-cache</string>
+    <string name="refreshing_sources">Menyegarkan %1$d dari %2$d…</string>
+    <string name="refresh_all_success">Semua %1$d sumber disegarkan</string>
+    <string name="refresh_partial">%1$d dari %2$d disegarkan · %3$d gagal</string>
     <string name="jiosaavn_mismatch_warning">Bisa mencocokkan versi lagu yang salah. Aktifkan dengan risiko sendiri.</string>
     <string name="enable_jiosaavn">Aktifkan JioSaavn?</string>
     <string name="enable_anyway">Tetap aktifkan</string>

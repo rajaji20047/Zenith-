@@ -902,6 +902,11 @@
     <string name="add_module_source">Add a module source</string>
     <string name="add_module_source_detail">Point Zenith at a Mochy web module or a compatible service</string>
     <string name="module_source_url_description">Paste the module service’s address — its root, or its manifest.json. Zenith reads what it can search and stream, then asks it for tracks over plain HTTP.</string>
+    <string name="refresh_all">Refresh all</string>
+    <string name="refresh_all_detail">Re-checks every source and clears its cached results</string>
+    <string name="refreshing_sources">Refreshing %1$d of %2$d…</string>
+    <string name="refresh_all_success">All %1$d sources refreshed</string>
+    <string name="refresh_partial">%1$d of %2$d refreshed · %3$d failed</string>
     <string name="jiosaavn_mismatch_warning">May match the wrong version of a song. Enable at your own risk.</string>
     <string name="enable_jiosaavn">Enable JioSaavn?</string>
     <string name="enable_anyway">Enable anyway</string>

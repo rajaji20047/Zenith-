@@ -37,6 +37,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Bluetooth
 import androidx.compose.material.icons.rounded.Cloud
@@ -49,6 +50,7 @@ import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.PlayCircle
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -168,6 +170,70 @@ fun SourcesScreen(
     val sonoraState by SonoraSession.state.collectAsStateWithLifecycle()
     val sonoraScope = rememberCoroutineScope()
 
+    /** Refresh-all run state: the per-source progress and the final summary. */
+    val refreshScope = rememberCoroutineScope()
+    var refreshing by remember { mutableStateOf(false) }
+    var refreshDone by remember { mutableIntStateOf(0) }
+    var refreshTotal by remember { mutableIntStateOf(0) }
+    var refreshSummary by remember { mutableStateOf<String?>(null) }
+
+    /**
+     * Refreshes every addon source that can be asked right now, one at a
+     * time and in the order the screen lists them — the probe above, on
+     * demand and with the caches dropped first, so a manifest that changed
+     * since the screen opened is read again instead of answered from the
+     * 10-minute cache. A failure on one source is a line in the summary,
+     * not a stop: the loop keeps going, and the summary says how many came
+     * back and how many did not.
+     *
+     * Nothing here changes whether a source is on, where it sits, or what
+     * is stored for it, except the manifest fields the health check already
+     * writes and the label the probe already keeps. The icon stays disabled
+     * while a run is going, so a second tap cannot start a second run over
+     * the first one.
+     */
+    fun refreshAll() {
+        if (refreshing) return
+        val targets = configs.filter { it.isRefreshable() }
+        if (targets.isEmpty()) return
+        refreshing = true
+        refreshDone = 0
+        refreshTotal = targets.size
+        refreshSummary = null
+        refreshScope.launch {
+            var ok = 0
+            var failed = 0
+            targets.forEach { config ->
+                // The instance is resolved here, on the main thread, like
+                // the probe does — only the network work goes to IO.
+                val addon = SourceRegistry.instance(config.id) as? AddonSource
+                // The probe's shape exactly: the health check on IO, the
+                // row and the label written back on the main thread.
+                val outcome = withContext(Dispatchers.IO) {
+                    runCatching {
+                        val source = addon ?: error("Source not loaded")
+                        val found = source.refresh()
+                        val named = runCatching { source.manifestName() }.getOrNull()
+                        found to named
+                    }.getOrElse { SourceHealth.Unreachable(it.message ?: "Failed") to null }
+                }
+                health[config.id] = outcome.first
+                val named = outcome.second
+                if (named != null && named != config.label) {
+                    SourceRegistry.update(config.copy(label = named))
+                }
+                if (outcome.first.isOk) ok++ else failed++
+                refreshDone++
+            }
+            refreshing = false
+            refreshSummary = if (failed == 0) {
+                context.getString(R.string.refresh_all_success, ok)
+            } else {
+                context.getString(R.string.refresh_partial, ok, targets.size, failed)
+            }
+        }
+    }
+
     // Every source that has a server to reach is probed, so an addon gets a
     // reachability line — which is the only feedback that a URL just pasted in
     // was any good, and the only place a manifest that fails validation gets to
@@ -238,6 +304,9 @@ fun SourcesScreen(
         val addons = configs.filter { it.kind.isUserAdded }
         val fixed = configs.filterNot { it.kind.isUserAdded }
             .sortedBy { it.kind.rank }
+
+        /** Addon sources a refresh can ask right now — see [SourceConfig.isRefreshable]. */
+        val refreshable = addons.filter { it.isRefreshable() }
 
         val row: @Composable (Int, SourceConfig, (@Composable () -> Unit)?) -> Unit =
             { position, config, handle ->
@@ -337,6 +406,31 @@ fun SourcesScreen(
             AddSourceRow(
                 onClick = { onEditSource(SourceConfig(kind = SourceKind.ADDON)) },
             )
+
+            // Refresh-all: one tap re-checks every addon source, with the
+            // caches dropped first. It lives at the bottom of this group,
+            // with the list it refreshes, because there is no header action
+            // row on this screen to put it in: the title is a floating pill
+            // owned by the activity, and a group header is text only. The
+            // row follows the WebDAV/SMB Test rows below — the icon names
+            // the action, and the title carries the progress and then the
+            // summary, so nothing new had to be invented for the feedback.
+            // Hidden when no source can be asked right now, so it never
+            // appears as a control that would do nothing.
+            if (refreshable.isNotEmpty()) {
+                RowDivider()
+                SettingsRow(
+                    icon = Icons.Rounded.Refresh,
+                    title = if (refreshing) {
+                        stringResource(R.string.refreshing_sources, refreshDone, refreshTotal)
+                    } else {
+                        refreshSummary ?: stringResource(R.string.refresh_all)
+                    },
+                    subtitle = stringResource(R.string.refresh_all_detail),
+                    enabled = !refreshing,
+                    onClick = { refreshAll() },
+                )
+            }
         }
 
         // Module sources: the same protocol as addons, listed on their own so
@@ -445,6 +539,16 @@ fun SourcesScreen(
 
 }
 
+/**
+ * Whether a refresh can ask this source right now: an addon with an
+ * address, and not shut out waiting on a lossless output. The same gate
+ * the probe applies, so the row only appears when it has something to do
+ * and a tap never reports on a source that was never asked. Disabled
+ * sources are still included — the switch says whether a source is
+ * wanted, and the refresh says whether its server answers.
+ */
+private fun SourceConfig.isRefreshable(): Boolean =
+    kind == SourceKind.ADDON && isComplete && !awaitsLosslessOutput
 
 /**
  * A personal library section: the server row, plus test and disconnect rows

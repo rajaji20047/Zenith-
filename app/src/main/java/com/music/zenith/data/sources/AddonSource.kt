@@ -150,6 +150,26 @@ class AddonSource(
     }
 
     /**
+     * Refreshes this addon in place: drops its cached manifest, searches and
+     * streams, then re-runs the health check against the live server — the
+     * same check the sources screen probes with on open, so the row's name,
+     * version, quality options and reachability are what the server says now
+     * rather than what it said when the manifest was last read (10 minutes,
+     * at most). A failure is a result, not an exception: the caller reports
+     * it and moves on to the next source.
+     *
+     * For the in-app Mono and Sonora modes there is no remote manifest to
+     * re-read — [AddonClient.manifest] answers those locally — so the
+     * refresh is just the cache drop and the same health check, nothing
+     * invented. Enabled state, order and stored config are untouched, except
+     * the manifest fields the health check already writes ([recordPolicy]).
+     */
+    suspend fun refresh(): SourceHealth {
+        client.clear()
+        return health()
+    }
+
+    /**
      * What the addon calls itself, or null if it has not said yet.
      *
      * The sources screen stores this into the config's label so the row reads
