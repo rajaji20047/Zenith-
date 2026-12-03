@@ -197,6 +197,18 @@
     <string name="crash_cellular">Seluler</string>
     <string name="crash_none">Tidak ada</string>
     <string name="crash_other">Lainnya</string>
+    <string name="crash_root_cause">Akar masalah</string>
+    <string name="crash_hint_oom">Heap Java kehabisan memori (%1$s terpakai dari %2$s). Thread di stack trace hanya tempat alokasi gagal, belum tentu penyebabnya. Lihat apa yang dikerjakan thread main dan thread yang paling banyak di bawah, lalu sebutkan berapa lama app sudah berjalan.</string>
+    <string name="crash_main_thread">THREAD MAIN SAAT CRASH</string>
+    <string name="crash_memory">MEMORI</string>
+    <string name="crash_heap">Heap Java</string>
+    <string name="crash_native_heap">Heap native</string>
+    <string name="crash_process_memory">Memori proses</string>
+    <string name="crash_rss">Memori resident</string>
+    <string name="crash_threads">Jumlah thread</string>
+    <string name="crash_top_threads">Thread terbanyak</string>
+    <string name="crash_open_files">File terbuka</string>
+    <string name="crash_heap_fmt">%1$s dari %2$s (%3$s)</string>
     <string name="app_language">Bahasa aplikasi</string>
     <string name="app_language_description">Pilih bahasa yang digunakan Zenith.</string>
     <string name="english">Inggris</string>
@@ -735,6 +747,13 @@
     </plurals>
     <string name="no_local_albums">Belum ada yang termasuk album atau playlist di sini. Unduh album atau playlist lengkap dan akan muncul di sini.</string>
     <string name="play_your_replay">Putar Replay Anda</string>
+    <string name="replay_minutes_amount">%1$s menit</string>
+    <string name="replay_head_since">Anda telah mendengarkan lebih dari %1$s sejak %2$s.</string>
+    <string name="replay_head_in">Anda telah mendengarkan lebih dari %1$s pada %2$s.</string>
+    <string name="replay_head_week">Anda telah mendengarkan lebih dari %1$s minggu ini.</string>
+    <string name="replay_section_artists">Artis teratas Anda · %1$s</string>
+    <string name="replay_section_songs">Lagu teratas Anda · %1$s</string>
+    <string name="replay_section_albums">Album teratas Anda · %1$s</string>
     <string name="counted_on_device_with_zenith">Dihitung di perangkat ini dengan Zenith</string>
     <string name="this_month">Bulan ini</string>
     <string name="this_year">Tahun ini</string>
@@ -927,6 +946,8 @@
     <string name="liquid_glass">Kaca Cair</string>
 
     <string name="liquid_glass_subtitle">Efek kaca pada bilah navigasi. Khusus Android 12+.</string>
+    <string name="glass_outside_nav_bar">Kaca di Luar Bilah Navigasi</string>
+    <string name="glass_outside_nav_bar_subtitle">Efek kaca tetap dipakai di semua tampilan kecuali bilah navigasi dan mini player. Khusus Android 12+.</string>
 
     <string name="liquid_glass_unavailable">Memerlukan Android 12 atau yang lebih baru</string>
 
@@ -1459,6 +1480,15 @@
     <string name="glass_preset_save_current">Simpan pengaturan saat ini</string>
     <string name="glass_preset_name">Nama preset</string>
     <string name="glass_preset_delete_title">Hapus preset</string>
+    <string name="glass_preset_share">Bagikan preset</string>
+    <string name="glass_preset_copied">Kode preset disalin. Kirim ke siapa saja.</string>
+    <string name="glass_preset_import">Impor preset dari kode</string>
+    <string name="glass_preset_import_hint">Tempel kode preset</string>
+    <string name="glass_preset_import_button">Impor</string>
+    <string name="glass_preset_import_ok">Preset berhasil diimpor</string>
+    <string name="glass_preset_import_invalid">Kode preset tidak valid</string>
+    <string name="glass_preset_import_full">Daftar preset penuh</string>
+    <string name="glass_preset_paste">Tempel</string>
     <string name="glass_preset_default">Bawaan</string>
     <string name="glass_preset_default_subtitle">Tampilan kaca bawaan Zenith</string>
 
