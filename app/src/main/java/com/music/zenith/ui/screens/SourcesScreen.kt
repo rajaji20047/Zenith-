@@ -438,23 +438,21 @@ fun SourcesScreen(
         // among the plain addons. They stay in the walk-order list above —
         // that list is the order they are tried in, and this section only
         // mirrors it, with the same numbers. Dragging happens up there.
+        // List-only now: the section has no add row of its own — there is
+        // one add row on this screen, in the group above, and the editor's
+        // switch decides whether a source lands here. Hidden entirely when
+        // empty, so no header floats over a list with nothing in it.
         val moduleSources = addons.filter { it.isModuleSource }
-        SettingsGroup(
-            header = stringResource(R.string.module_sources),
-            footer = stringResource(R.string.module_sources_footer),
-        ) {
-            moduleSources.forEachIndexed { index, config ->
-                if (index > 0) RowDivider()
-                row(addons.indexOf(config) + 1, config, null)
+        if (moduleSources.isNotEmpty()) {
+            SettingsGroup(
+                header = stringResource(R.string.module_sources),
+                footer = stringResource(R.string.module_sources_footer),
+            ) {
+                moduleSources.forEachIndexed { index, config ->
+                    if (index > 0) RowDivider()
+                    row(addons.indexOf(config) + 1, config, null)
+                }
             }
-            if (moduleSources.isNotEmpty()) RowDivider()
-            AddSourceRow(
-                titleRes = R.string.add_module_source,
-                detailRes = R.string.add_module_source_detail,
-                onClick = {
-                    onEditSource(SourceConfig(kind = SourceKind.ADDON, isModuleSource = true))
-                },
-            )
         }
 
         // A personal library rather than a catalogue in the order above: it
@@ -1359,6 +1357,15 @@ internal fun SourceEditorAlert(
     var status by remember { mutableStateOf<String?>(null) }
     var statusIsGood by remember { mutableStateOf(false) }
 
+    /**
+     * Whether this source is filed under Module sources. Set when the
+     * editor opens and flipped by the switch below — it is the switch, not
+     * the address the editor was opened from, that decides where the source
+     * lands when it is saved, so an existing addon can be moved between the
+     * sections by editing it.
+     */
+    var isModule by remember { mutableStateOf(config.isModuleSource) }
+
     val connected = stringResource(R.string.connected)
     val unreadable = stringResource(R.string.source_unrecognised)
     val alreadyAdded = stringResource(R.string.source_already_added)
@@ -1380,11 +1387,10 @@ internal fun SourceEditorAlert(
                 runCatching { SourceRegistry.identify(baseUrl.trim(), config.takeUnless { isNew }) }
                     .getOrElse { Result.failure(it) }
             }
-            // The editor knows whether this is a module source being added —
-            // the flag rides on the config it was opened with — and the
-            // identification below rebuilds the config from what the server
-            // said, so it is carried over here rather than lost.
-            val found = identified.getOrNull()?.copy(isModuleSource = config.isModuleSource)
+            // The switch above decides whether this is a module source, and
+            // the identification below rebuilds the config from what the
+            // server said, so the flag is carried over here rather than lost.
+            val found = identified.getOrNull()?.copy(isModuleSource = isModule)
             if (found == null) {
                 statusIsGood = false
                 status = identified.exceptionOrNull()?.message ?: unreadable
@@ -1440,12 +1446,12 @@ internal fun SourceEditorAlert(
     AddonEditorAlert(
         hazeState = hazeState,
         title = if (isNew) {
-            stringResource(if (config.isModuleSource) R.string.add_module_source else R.string.add_addon)
+            stringResource(if (isModule) R.string.add_module_source else R.string.add_addon)
         } else {
             config.displayName
         },
         description = stringResource(
-            if (config.isModuleSource) R.string.module_source_url_description else R.string.addon_url_description,
+            if (isModule) R.string.module_source_url_description else R.string.addon_url_description,
         ),
         urlValue = baseUrl,
         // A result describes the address it was run against, so the moment that
@@ -1453,6 +1459,38 @@ internal fun SourceEditorAlert(
         // would report "Connected" over a URL nobody has tried.
         onUrlChange = { baseUrl = it; status = null },
         urlPlaceholder = "https://my-addon.example.com",
+        extraContent = {
+            // The one way a source becomes a module source now that the
+            // section has no add row of its own: a switch in the editor,
+            // off by default, that files the source under Module sources
+            // when it is saved. Flipping it clears the last test result,
+            // because that result was labelled with the flag as it was.
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 9.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        text = stringResource(R.string.module_source),
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    Text(
+                        text = stringResource(R.string.add_module_source_detail),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f),
+                    )
+                }
+                Spacer(Modifier.width(10.dp))
+                IosSwitch(
+                    checked = isModule,
+                    onCheckedChange = { isModule = it; status = null },
+                    enabled = !busy,
+                )
+            }
+        },
         status = status,
         statusIsGood = statusIsGood,
         testing = busy,

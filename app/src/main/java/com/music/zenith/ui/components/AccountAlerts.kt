@@ -344,6 +344,12 @@ fun ServerEditorAlert(
     removeLabel: String? = null,
     /** Offered only when there is something stored to remove. */
     onRemove: (() -> Unit)? = null,
+    /**
+     * Optional content between the fields and the actions — a switch or a
+     * choice the caller owns, rendered as its own rule-separated row so the
+     * card keeps its rhythm. Null for the callers that have nothing to add.
+     */
+    extraContent: (@Composable () -> Unit)? = null,
     onDismiss: () -> Unit,
 ) {
     AlertScaffold(hazeState = hazeState, onDismiss = { if (!testing) onDismiss() }) {
@@ -387,6 +393,10 @@ fun ServerEditorAlert(
                     ),
                 )
             }
+        }
+        if (extraContent != null) {
+            AlertRule()
+            extraContent()
         }
         AlertRule()
         // Above Save rather than beside it: an address is worth checking before
@@ -557,6 +567,11 @@ fun AddonEditorAlert(
      * on it still talking about addons.
      */
     removeLabel: String? = null,
+    /**
+     * Passed through to [ServerEditorAlert]: optional content between the
+     * fields and the actions. See there.
+     */
+    extraContent: (@Composable () -> Unit)? = null,
     onDismiss: () -> Unit,
 ) {
     ServerEditorAlert(
@@ -579,6 +594,7 @@ fun AddonEditorAlert(
         onSave = onSave,
         removeLabel = removeLabel ?: stringResource(R.string.remove_source),
         onRemove = onRemove,
+        extraContent = extraContent,
         onDismiss = onDismiss,
     )
 }
