@@ -127,14 +127,15 @@ class AddonClient(rawBaseUrl: String, private val pickedQuality: String? = null)
         describe = { "▶ addon manifest(${redact(baseUrl)})" },
     ) {
         fetch<AddonManifest>(manifestUrl(baseUrl)).mapCatching { manifest ->
-            if (manifest.id.isBlank()) {
-                throw AddonException("That URL answered, but not with an addon manifest")
-            }
-            if (!manifest.isPlayable) {
-                val declared = manifest.resources.joinToString(", ")
+            // A Mochy web module may publish a name and no id — its own
+            // reader fills one in from the host, and so does this one, so a
+            // manifest that names itself is not refused over a missing id.
+            val named = manifest.copy(id = manifest.id.ifBlank { moduleFallbackId() })
+            if (!named.isPlayable) {
+                val declared = named.resources.joinToString(", ")
                 throw AddonException("This addon declares $declared — Zenith needs search")
             }
-            manifest
+            named
         }.recoverCatching { failure ->
             // A manifest 404 is not "no such track", it is "no addon here" —
             // the one place the miss/fault distinction below has to be undone.
@@ -164,6 +165,10 @@ class AddonClient(rawBaseUrl: String, private val pickedQuality: String? = null)
         else if (sonoraDirect) sonoraSearch(PROBE_QUERY).map { it.tracks.size }
         else fetch<AddonSearchResponse>(endpoint(listOf("search"), mapOf("q" to PROBE_QUERY)))
             .map { it.tracks.size }
+
+    /** A web module's id when its manifest names none: Mochy's own fallback, `web.<host>`. */
+    private fun moduleFallbackId(): String =
+        "web." + (baseUrl.toHttpUrlOrNull()?.host.orEmpty().ifBlank { "module" })
 
     // ── Search ────────────────────────────────────────────────────────────
 
@@ -204,7 +209,21 @@ class AddonClient(rawBaseUrl: String, private val pickedQuality: String? = null)
             describe = { "▶ addon search(${redact(baseUrl)}) q=\"$trimmed\" tier=$tier" },
         ) {
             fetch<AddonSearchResponse>(endpoint(listOf("search"), params + ("q" to trimmed)))
-        }.map { it.tracks }
+        }.map { response -> response.tracks.map { it.withSecondsDuration() } }
+    }
+
+    /**
+     * A duration in milliseconds, read as seconds.
+     *
+     * This protocol says seconds, and so do most Mochy web services — but
+     * some send milliseconds instead, which this protocol's own readers
+     * never had to allow for. A value over 10,000 cannot be seconds for a
+     * track (that is over two and three-quarter hours), so it is read as
+     * milliseconds; the same line Mochy's own reader draws.
+     */
+    private fun AddonTrack.withSecondsDuration(): AddonTrack {
+        val seconds = duration ?: return this
+        return if (seconds > MS_DURATION_SECONDS) copy(duration = seconds / 1000.0) else this
     }
 
     // ── Stream ────────────────────────────────────────────────────────────
@@ -1294,6 +1313,9 @@ class AddonClient(rawBaseUrl: String, private val pickedQuality: String? = null)
          * proves less than one that usually comes back full.
          */
         private const val PROBE_QUERY = "music"
+
+        /** Above this a search row's `duration` is milliseconds, not seconds. */
+        private const val MS_DURATION_SECONDS = 10_000.0
 
         /**
          * The shared client, with a ceiling on the whole call.

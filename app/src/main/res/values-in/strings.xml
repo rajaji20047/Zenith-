@@ -499,6 +499,12 @@
     <string name="sources_order_footer">Jika suatu sumber tidak memiliki trek atau tidak dapat dijangkau, Zenith mencoba sumber berikutnya. Sumber di atas YouTube dapat menggantikan rekamannya saat menghasilkan versi yang lebih baik.</string>
     <string name="sources_order_header">Sumber, dicoba dalam urutan ini</string>
     <string name="sources_quality_capped">Koneksi ini diatur di bawah Kualitas tinggi, sehingga stream ditranskode agar sesuai dengan batas tersebut. Unduhan tidak terpengaruh.</string>
+    <string name="module_sources">Sumber modul</string>
+    <string name="module_sources_footer">Modul web dari Mochy dan layanan yang kompatibel. Ditambahkan seperti addon — HTTP biasa, tidak ada kode yang diunduh atau dijalankan. Modul dicoba dengan urutan yang sama seperti sumber di atas; seret di sana untuk mengubahnya.</string>
+    <string name="module_source">Sumber modul</string>
+    <string name="add_module_source">Tambah sumber modul</string>
+    <string name="add_module_source_detail">Arahkan Zenith ke modul web Mochy atau layanan yang kompatibel</string>
+    <string name="module_source_url_description">Tempel alamat layanan modul — root-nya, atau manifest.json-nya. Zenith membaca apa yang bisa dicari dan diputar, lalu meminta lagu lewat HTTP biasa.</string>
     <string name="jiosaavn_mismatch_warning">Bisa mencocokkan versi lagu yang salah. Aktifkan dengan risiko sendiri.</string>
     <string name="enable_jiosaavn">Aktifkan JioSaavn?</string>
     <string name="enable_anyway">Tetap aktifkan</string>

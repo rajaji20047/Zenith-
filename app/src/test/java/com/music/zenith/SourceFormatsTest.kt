@@ -110,6 +110,40 @@ class SourceFormatsTest {
         assertTrue(SourceFormats.detect(body) is DetectedFormat.Addon)
     }
 
+    /**
+     * A Mochy web module manifest: resources as objects with a `name`, and a
+     * `quality` select whose options are bare values rather than objects.
+     * Both spellings name the same resources and choices, so the manifest
+     * reads as an addon instead of failing to parse.
+     */
+    @Test
+    fun `a mochy web module manifest is recognised as an addon`() {
+        val body = """
+            {"id":"tidal-web","name":"Tidal Web","version":"2.1.0",
+             "resources":[{"name":"search"},{"name":"stream"},{"name":"lyrics"},{"name":"metadata"}],
+             "settings":[{"key":"quality","default":"LOSSLESS",
+                          "options":["LOSSLESS","HI_RES_LOSSLESS","HIGH","LOW"]}]}
+        """.trimIndent()
+
+        val found = SourceFormats.detect(body, "https://example.com/manifest.json") as DetectedFormat.Addon
+
+        assertEquals(listOf("search", "stream", "lyrics", "metadata"), found.manifest.resources)
+        assertEquals(
+            listOf("LOSSLESS", "HI_RES_LOSSLESS", "HIGH", "LOW"),
+            found.manifest.qualityOptions.map { it.value },
+        )
+    }
+
+    /** A Mochy manifest that publishes a name and no id is still an addon. */
+    @Test
+    fun `a mochy manifest with no id is still an addon`() {
+        val body = """{"name":"NoId Service","resources":["search","stream"]}"""
+
+        val found = SourceFormats.detect(body, "https://noid.example.com/manifest.json")
+
+        assertTrue("expected Addon, got $found", found is DetectedFormat.Addon)
+    }
+
 
     @Test
     fun `a module index listing nothing is refused`() {

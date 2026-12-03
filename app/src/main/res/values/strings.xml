@@ -896,6 +896,12 @@
     <string name="sources_order_footer">If a source does not have a track or cannot be reached, Zenith tries the next one. Sources above YouTube can replace its recording when they return a better version.</string>
     <string name="sources_order_header">Sources, tried in this order</string>
     <string name="sources_quality_capped">This connection is set below High quality, so streams are transcoded to fit that limit. Downloads are unaffected.</string>
+    <string name="module_sources">Module sources</string>
+    <string name="module_sources_footer">Web modules from Mochy and compatible services. Added like addons — plain HTTP, no code is downloaded or run. They are tried in the same order as the sources above; drag them there to change it.</string>
+    <string name="module_source">Module source</string>
+    <string name="add_module_source">Add a module source</string>
+    <string name="add_module_source_detail">Point Zenith at a Mochy web module or a compatible service</string>
+    <string name="module_source_url_description">Paste the module service’s address — its root, or its manifest.json. Zenith reads what it can search and stream, then asks it for tracks over plain HTTP.</string>
     <string name="jiosaavn_mismatch_warning">May match the wrong version of a song. Enable at your own risk.</string>
     <string name="enable_jiosaavn">Enable JioSaavn?</string>
     <string name="enable_anyway">Enable anyway</string>

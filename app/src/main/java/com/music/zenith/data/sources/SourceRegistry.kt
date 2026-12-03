@@ -59,6 +59,15 @@ data class SourceConfig(
     val qualityOptions: List<AddonQualityOption> = emptyList(),
     /** Which of [qualityOptions] the user chose, or null for the first one listed. */
     val pickedQuality: String? = null,
+    /**
+     * Whether this source was added from the Module sources section — a Mochy
+     * web module or a compatible service — rather than as a plain addon.
+     * Same protocol and same kind ([SourceKind.ADDON]); the flag is only so
+     * the sources screen can list module sources under their own heading.
+     * Defaults to false, so a config stored before this existed reads as a
+     * plain addon, and an edit keeps whatever the stored config already said.
+     */
+    val isModuleSource: Boolean = false,
 ) {
     /** The entry of [qualityOptions] in force: the pick while the addon still lists it, else its first. */
     val activeQuality: AddonQualityOption?

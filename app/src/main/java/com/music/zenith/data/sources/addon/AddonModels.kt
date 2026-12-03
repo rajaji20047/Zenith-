@@ -1,12 +1,26 @@
 package com.music.zenith.data.sources.addon
 
+import kotlinx.serialization.KSerializer
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.builtins.serializer
+import kotlinx.serialization.descriptors.SerialDescriptor
+import kotlinx.serialization.descriptors.buildClassSerialDescriptor
+import kotlinx.serialization.descriptors.element
+import kotlinx.serialization.encoding.Decoder
+import kotlinx.serialization.encoding.Encoder
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonDecoder
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonEncoder
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.put
 
 /**
  * The wire shapes of the addon protocol this app speaks.
@@ -44,7 +58,9 @@ data class AddonManifest(
     @SerialName("id") val id: String = "",
     @SerialName("name") val name: String = "",
     @SerialName("version") val version: String = "",
-    @SerialName("resources") val resources: List<String> = emptyList(),
+    @SerialName("resources")
+    @Serializable(with = ResourceListSerializer::class)
+    val resources: List<String> = emptyList(),
     /**
      * The settings schema the addon declares, when it declares one.
      *
@@ -135,7 +151,7 @@ data class AddonSetting(
 }
 
 /** One choice in a select. The value is what travels; the label is only what the picker shows. */
-@Serializable
+@Serializable(with = AddonSettingOptionSerializer::class)
 data class AddonSettingOption(
     @SerialName("value") val value: JsonElement? = null,
     /** Read as an element so an addon's odd label costs the label, not the whole manifest. */
@@ -144,6 +160,74 @@ data class AddonSettingOption(
     val stringValue: String? get() = value?.asQueryValue()
 
     val labelText: String? get() = label?.asQueryValue()
+}
+
+/**
+ * A resource list in either spelling a manifest uses.
+ *
+ * The plain addon form is a list of names — `["search", "stream"]`. A Mochy
+ * web module may write the same thing as objects — `[{"name": "search"}]` —
+ * and a strict `List<String>` decode would refuse the whole manifest over
+ * that. Both spellings name the same resources, so both are read; anything
+ * else in the list is skipped rather than costing the manifest.
+ */
+internal object ResourceListSerializer : KSerializer<List<String>> {
+    override val descriptor: SerialDescriptor = ListSerializer(String.serializer()).descriptor
+
+    override fun deserialize(decoder: Decoder): List<String> {
+        val array = (decoder as? JsonDecoder)?.decodeJsonElement() as? JsonArray
+            ?: return emptyList()
+        return array.mapNotNull { element ->
+            when (element) {
+                is JsonPrimitive -> element.contentOrNull?.takeIf { it.isNotBlank() }
+                is JsonObject -> (element["name"] as? JsonPrimitive)
+                    ?.contentOrNull?.takeIf { it.isNotBlank() }
+                else -> null
+            }
+        }
+    }
+
+    override fun serialize(encoder: Encoder, value: List<String>) {
+        if (encoder is JsonEncoder) {
+            encoder.encodeJsonElement(JsonArray(value.map { JsonPrimitive(it) }))
+        } else {
+            encoder.encodeSerializableValue(ListSerializer(String.serializer()), value)
+        }
+    }
+}
+
+/**
+ * One select choice in either spelling a manifest uses.
+ *
+ * The plain addon form is an object — `{"value": "LOSSLESS", "label": "Lossless"}`.
+ * A Mochy web module may write the same choice as a bare value — `"LOSSLESS"` —
+ * and a strict object decode would refuse the whole manifest over that. A bare
+ * value reads as a choice with no label; an object reads as before.
+ */
+internal object AddonSettingOptionSerializer : KSerializer<AddonSettingOption> {
+    override val descriptor: SerialDescriptor = buildClassSerialDescriptor("AddonSettingOption") {
+        element<JsonElement>("value")
+        element<JsonElement>("label", isOptional = true)
+    }
+
+    override fun deserialize(decoder: Decoder): AddonSettingOption {
+        val element = (decoder as? JsonDecoder)?.decodeJsonElement() ?: return AddonSettingOption()
+        if (element is JsonPrimitive) return AddonSettingOption(value = element)
+        val obj = element as? JsonObject ?: return AddonSettingOption()
+        return AddonSettingOption(value = obj["value"], label = obj["label"])
+    }
+
+    override fun serialize(encoder: Encoder, value: AddonSettingOption) {
+        val json = buildJsonObject {
+            value.value?.let { put("value", it) }
+            value.label?.let { put("label", it) }
+        }
+        if (encoder is JsonEncoder) {
+            encoder.encodeJsonElement(json)
+        } else {
+            encoder.encodeSerializableValue(JsonObject.serializer(), json)
+        }
+    }
 }
 
 /**

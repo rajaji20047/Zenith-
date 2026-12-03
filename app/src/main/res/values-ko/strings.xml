@@ -783,6 +783,12 @@
     <string name="sources_order_footer">소스에 트랙이 없거나 연결할 수 없으면 Zenith가 다음 소스를 시도해요. YouTube보다 위에 있는 소스는 더 나은 버전을 찾으면 YouTube 음원을 대체할 수 있어요.</string>
     <string name="sources_order_header">소스 (이 순서대로 시도)</string>
     <string name="sources_quality_capped">이 연결은 고음질 미만으로 설정되어 있어서 스트림이 그 한도에 맞게 트랜스코딩돼요. 다운로드에는 영향이 없어요.</string>
+    <string name="module_sources">모듈 소스</string>
+    <string name="module_sources_footer">Mochy 및 호환 서비스의 웹 모듈입니다. 애드온처럼 추가됩니다 — 일반 HTTP이며 코드가 다운로드되거나 실행되지 않습니다. 위의 소스와 같은 순서로 시도됩니다. 순서를 바꾸려면 위에서 드래그하세요.</string>
+    <string name="module_source">모듈 소스</string>
+    <string name="add_module_source">모듈 소스 추가</string>
+    <string name="add_module_source_detail">Mochy 웹 모듈 또는 호환 서비스를 Zenith에 연결</string>
+    <string name="module_source_url_description">모듈 서비스 주소를 붙여넣으세요 — 루트 또는 manifest.json. Zenith가 검색 및 스트리밍 가능한 항목을 읽은 뒤 일반 HTTP로 트랙을 요청합니다.</string>
     <string name="jiosaavn_mismatch_warning">곡의 다른 버전과 잘못 일치할 수 있어요. 위험을 감수하고 사용하세요.</string>
     <string name="enable_jiosaavn">JioSaavn을 켤까요?</string>
     <string name="enable_anyway">그래도 켜기</string>

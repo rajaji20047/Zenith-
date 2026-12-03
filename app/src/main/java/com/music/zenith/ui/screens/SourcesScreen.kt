@@ -224,6 +224,74 @@ fun SourcesScreen(
     ) {
         SettingsPageTitle(stringResource(R.string.source))
 
+        // The addons are split out from the rest because they are the only
+        // rows whose order is the *user's*. Everything else ranks by kind,
+        // which is fixed in [SourceKind] and not something a drag should be
+        // able to argue with — a gesture that let JioSaavn be dragged above
+        // an addon would be offering a choice the resolver does not
+        // actually honour.
+        //
+        // They are still one continuously numbered list. The numbers say
+        // what order the sources are tried in, and restarting the count
+        // under a second heading would break the one thing this screen is
+        // for.
+        val addons = configs.filter { it.kind.isUserAdded }
+        val fixed = configs.filterNot { it.kind.isUserAdded }
+            .sortedBy { it.kind.rank }
+
+        val row: @Composable (Int, SourceConfig, (@Composable () -> Unit)?) -> Unit =
+            { position, config, handle ->
+                SourceRow(
+                    position = position,
+                    config = config,
+                    health = health[config.id],
+                    // Switched on, but not reached on this connection. Said
+                    // on the row rather than by moving the switch, so the
+                    // switch keeps meaning "I want this source" and the
+                    // connection keeps meaning "…and here is what it costs
+                    // today".
+                    skippedByQuality = config.enabled && !ceiling.permits(config.kind),
+                    awaitingOutput = if (config.enabled && config.awaitsLosslessOutput) losslessOutput else null,
+                    onMetered = metered == true,
+                    ceiling = ceiling,
+                    onPickQuality = { value ->
+                        // Off the stored config, not the one this row was
+                        // drawn from: a probe may have refreshed it since.
+                        SourceRegistry.config(config.id)?.let {
+                            SourceRegistry.update(it.copy(pickedQuality = value))
+                        }
+                    },
+                    // Sonora answers through a pass, not a standing login:
+                    // its row offers the check that gets one, and says
+                    // when the pass runs out.
+                    sonoraState = if (AddonClient.isSonoraDirectUrl(config.baseUrl)) sonoraState else null,
+                    onVerifySonora = {
+                        sonoraScope.launch {
+                            SonoraSession.verificationUrl()?.let { url ->
+                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                            }
+                        }
+                    },
+                    // Anything the user configured is theirs to edit or
+                    // delete. JioSaavn and YouTube have no address to
+                    // change, so a tap on them would open an empty editor.
+                    onClick = if (config.kind.needsServer) ({ onEditSource(config) }) else null,
+                    // Every kind gets the same switch: off means the
+                    // source is not asked for audio at all — see
+                    // [SourceRegistry.setEnabled]. JioSaavn still asks
+                    // first, because enabling it accepts its
+                    // catalogue-matching risk.
+                    onToggle = { enabled ->
+                        if (config.kind == SourceKind.JIOSAAVN && enabled && !config.enabled) {
+                            onConfirmJioSaavn()
+                        } else {
+                            SourceRegistry.setEnabled(config.id, enabled)
+                        }
+                    },
+                    handle = handle,
+                )
+            }
+
         SettingsGroup(
             header = stringResource(R.string.sources_order_header),
             footer = buildString {
@@ -240,73 +308,6 @@ fun SourcesScreen(
                 }
             },
         ) {
-            // The addons are split out from the rest because they are the only
-            // rows whose order is the *user's*. Everything else ranks by kind,
-            // which is fixed in [SourceKind] and not something a drag should be
-            // able to argue with — a gesture that let JioSaavn be dragged above
-            // an addon would be offering a choice the resolver does not
-            // actually honour.
-            //
-            // They are still one continuously numbered list. The numbers say
-            // what order the sources are tried in, and restarting the count
-            // under a second heading would break the one thing this screen is
-            // for.
-            val addons = configs.filter { it.kind.isUserAdded }
-            val fixed = configs.filterNot { it.kind.isUserAdded }
-                .sortedBy { it.kind.rank }
-
-            val row: @Composable (Int, SourceConfig, (@Composable () -> Unit)?) -> Unit =
-                { position, config, handle ->
-                    SourceRow(
-                        position = position,
-                        config = config,
-                        health = health[config.id],
-                        // Switched on, but not reached on this connection. Said
-                        // on the row rather than by moving the switch, so the
-                        // switch keeps meaning "I want this source" and the
-                        // connection keeps meaning "…and here is what it costs
-                        // today".
-                        skippedByQuality = config.enabled && !ceiling.permits(config.kind),
-                        awaitingOutput = if (config.enabled && config.awaitsLosslessOutput) losslessOutput else null,
-                        onMetered = metered == true,
-                        ceiling = ceiling,
-                        onPickQuality = { value ->
-                            // Off the stored config, not the one this row was
-                            // drawn from: a probe may have refreshed it since.
-                            SourceRegistry.config(config.id)?.let {
-                                SourceRegistry.update(it.copy(pickedQuality = value))
-                            }
-                        },
-                        // Sonora answers through a pass, not a standing login:
-                        // its row offers the check that gets one, and says
-                        // when the pass runs out.
-                        sonoraState = if (AddonClient.isSonoraDirectUrl(config.baseUrl)) sonoraState else null,
-                        onVerifySonora = {
-                            sonoraScope.launch {
-                                SonoraSession.verificationUrl()?.let { url ->
-                                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
-                                }
-                            }
-                        },
-                        // Anything the user configured is theirs to edit or
-                        // delete. JioSaavn and YouTube have no address to
-                        // change, so a tap on them would open an empty editor.
-                        onClick = if (config.kind.needsServer) ({ onEditSource(config) }) else null,
-                        // Every kind gets the same switch: off means the
-                        // source is not asked for audio at all — see
-                        // [SourceRegistry.setEnabled]. JioSaavn still asks
-                        // first, because enabling it accepts its
-                        // catalogue-matching risk.
-                        onToggle = { enabled ->
-                            if (config.kind == SourceKind.JIOSAAVN && enabled && !config.enabled) {
-                                onConfirmJioSaavn()
-                            } else {
-                                SourceRegistry.setEnabled(config.id, enabled)
-                            }
-                        },
-                        handle = handle,
-                    )
-                }
 
             ReorderableAddons(
                 addons = addons,
@@ -335,6 +336,30 @@ fun SourcesScreen(
             RowDivider()
             AddSourceRow(
                 onClick = { onEditSource(SourceConfig(kind = SourceKind.ADDON)) },
+            )
+        }
+
+        // Module sources: the same protocol as addons, listed on their own so
+        // a Mochy web module is found where it was added rather than lost
+        // among the plain addons. They stay in the walk-order list above —
+        // that list is the order they are tried in, and this section only
+        // mirrors it, with the same numbers. Dragging happens up there.
+        val moduleSources = addons.filter { it.isModuleSource }
+        SettingsGroup(
+            header = stringResource(R.string.module_sources),
+            footer = stringResource(R.string.module_sources_footer),
+        ) {
+            moduleSources.forEachIndexed { index, config ->
+                if (index > 0) RowDivider()
+                row(addons.indexOf(config) + 1, config, null)
+            }
+            if (moduleSources.isNotEmpty()) RowDivider()
+            AddSourceRow(
+                titleRes = R.string.add_module_source,
+                detailRes = R.string.add_module_source_detail,
+                onClick = {
+                    onEditSource(SourceConfig(kind = SourceKind.ADDON, isModuleSource = true))
+                },
             )
         }
 
@@ -672,7 +697,11 @@ private const val SWAP_THRESHOLD = 0.6f
  * put another one in here".
  */
 @Composable
-private fun AddSourceRow(onClick: () -> Unit) {
+private fun AddSourceRow(
+    onClick: () -> Unit,
+    titleRes: Int = R.string.add_addon,
+    detailRes: Int = R.string.add_addon_detail,
+) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -693,12 +722,12 @@ private fun AddSourceRow(onClick: () -> Unit) {
         Spacer(Modifier.width(ICON_GAP))
         Column(Modifier.weight(1f)) {
             Text(
-                text = stringResource(R.string.add_addon),
+                text = stringResource(titleRes),
                 style = MaterialTheme.typography.bodyLarge,
                 color = MaterialTheme.colorScheme.primary,
             )
             Text(
-                text = stringResource(R.string.add_addon_detail),
+                text = stringResource(detailRes),
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 2,
@@ -1246,7 +1275,11 @@ internal fun SourceEditorAlert(
                 runCatching { SourceRegistry.identify(baseUrl.trim(), config.takeUnless { isNew }) }
                     .getOrElse { Result.failure(it) }
             }
-            val found = identified.getOrNull()
+            // The editor knows whether this is a module source being added —
+            // the flag rides on the config it was opened with — and the
+            // identification below rebuilds the config from what the server
+            // said, so it is carried over here rather than lost.
+            val found = identified.getOrNull()?.copy(isModuleSource = config.isModuleSource)
             if (found == null) {
                 statusIsGood = false
                 status = identified.exceptionOrNull()?.message ?: unreadable
@@ -1280,7 +1313,7 @@ internal fun SourceEditorAlert(
             status = when (health) {
                 is SourceHealth.Ok -> listOfNotNull(
                     connected,
-                    found.kind.label,
+                    if (found.isModuleSource) stringResource(R.string.module_source) else found.kind.label,
                     health.detail,
                 ).joinToString(" · ")
                 is SourceHealth.Rejected -> health.reason
@@ -1302,11 +1335,13 @@ internal fun SourceEditorAlert(
     AddonEditorAlert(
         hazeState = hazeState,
         title = if (isNew) {
-            stringResource(R.string.add_addon)
+            stringResource(if (config.isModuleSource) R.string.add_module_source else R.string.add_addon)
         } else {
             config.displayName
         },
-        description = stringResource(R.string.addon_url_description),
+        description = stringResource(
+            if (config.isModuleSource) R.string.module_source_url_description else R.string.addon_url_description,
+        ),
         urlValue = baseUrl,
         // A result describes the address it was run against, so the moment that
         // address is edited it stops being true and is cleared. Left up, it
