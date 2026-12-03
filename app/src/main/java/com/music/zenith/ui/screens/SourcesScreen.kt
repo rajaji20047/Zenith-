@@ -1362,6 +1362,7 @@ internal fun SourceEditorAlert(
     val connected = stringResource(R.string.connected)
     val unreadable = stringResource(R.string.source_unrecognised)
     val alreadyAdded = stringResource(R.string.source_already_added)
+    val moduleSourceLabel = stringResource(R.string.module_source)
 
     /**
      * Identify what is at the URL, then say so.
@@ -1417,7 +1418,7 @@ internal fun SourceEditorAlert(
             status = when (health) {
                 is SourceHealth.Ok -> listOfNotNull(
                     connected,
-                    if (found.isModuleSource) stringResource(R.string.module_source) else found.kind.label,
+                    if (found.isModuleSource) moduleSourceLabel else found.kind.label,
                     health.detail,
                 ).joinToString(" · ")
                 is SourceHealth.Rejected -> health.reason
