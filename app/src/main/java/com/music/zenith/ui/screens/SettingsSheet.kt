@@ -1,7 +1,9 @@
 package com.music.zenith.ui.screens
 
 import com.music.zenith.ui.icons.SfIcons
+import android.app.Activity
 import android.content.Context
+import android.content.ContextWrapper
 import androidx.annotation.StringRes
 import android.content.Intent
 import android.media.AudioFormat
@@ -170,6 +172,8 @@ import com.music.zenith.data.settings.BitPerfectMode
 import com.music.zenith.playback.AudioOutputStatus
 import com.music.zenith.playback.audio.bitperfect.BitPerfectOutput
 import com.music.zenith.data.settings.AutomixPerformanceMode
+import com.music.zenith.data.settings.AutomixTransitionLength
+import com.music.zenith.data.settings.AutomixTransitionStyle
 import com.music.zenith.R
 import com.music.zenith.data.sources.DeviceCodecs
 import com.music.zenith.data.settings.AudioQuality
@@ -250,6 +254,8 @@ fun SettingsScreen(
     val smartFade by AppSettings.smartFadeEnabled.collectAsStateWithLifecycle()
     val crossfadeOnSkip by AppSettings.crossfadeOnSkip.collectAsStateWithLifecycle()
     val automixPerformance by AppSettings.automixPerformanceMode.collectAsStateWithLifecycle()
+    val automixLength by AppSettings.automixTransitionLength.collectAsStateWithLifecycle()
+    val automixStyle by AppSettings.automixTransitionStyle.collectAsStateWithLifecycle()
     val skipSilence by AppSettings.skipSilence.collectAsStateWithLifecycle()
     val dolbyAtmos by AppSettings.dolbyAtmos.collectAsStateWithLifecycle()
     val directSourceStream by AppSettings.directSourceStream.collectAsStateWithLifecycle()
@@ -278,6 +284,7 @@ fun SettingsScreen(
     val canvasLiveBlurPanels by AppSettings.canvasLiveBlurPanels.collectAsStateWithLifecycle()
     val canvasPanelDefaultBackdrop by AppSettings.canvasPanelDefaultBackdrop.collectAsStateWithLifecycle()
     val legacyMeshGradient by AppSettings.legacyMeshGradient.collectAsStateWithLifecycle()
+    val appleMusicBlur by AppSettings.appleMusicBlur.collectAsStateWithLifecycle()
     val syncedLyrics by AppSettings.syncedLyrics.collectAsStateWithLifecycle()
     val lyricStrip by AppSettings.lyricStrip.collectAsStateWithLifecycle()
     val lyricsSources by AppSettings.lyricsSources.collectAsStateWithLifecycle()
@@ -407,6 +414,9 @@ fun SettingsScreen(
     var confirmClearImageCache by remember { mutableStateOf(false) }
     var showPerformanceWarning by remember { mutableStateOf(false) }
     var showPerformanceConfirmation by remember { mutableStateOf(false) }
+    var showRocklyBeta by remember { mutableStateOf(false) }
+    var rocklyGateLocked by remember { mutableStateOf(false) }
+    var rocklySwitchSync by remember { mutableStateOf(0) }
     val backupScope = rememberCoroutineScope()
 
     val batterySettingsLauncher = rememberLauncherForActivityResult(
@@ -994,6 +1004,30 @@ fun SettingsScreen(
                         subtitle = stringResource(R.string.automix_performance_subtitle),
                         value = automixPerformance.localizedLabel(),
                         onClick = { onOpenChoice(SettingsChoiceKind.AUTOMIX_PERFORMANCE) },
+                    )
+                }
+            }
+            val automixLengthTitle = stringResource(R.string.automix_length)
+            row(automixLengthTitle, "bars", "duration", "length", "mix") {
+                BypassedByBitPerfect(bitPerfectReady) {
+                    SettingsRow(
+                        icon = SfIcons.Tune,
+                        title = automixLengthTitle,
+                        subtitle = stringResource(R.string.automix_length_subtitle),
+                        value = automixLength.localizedLabel(),
+                        onClick = { onOpenChoice(SettingsChoiceKind.AUTOMIX_LENGTH) },
+                    )
+                }
+            }
+            val automixStyleTitle = stringResource(R.string.automix_style)
+            row(automixStyleTitle, "filter", "crossfade", "transition", "mix") {
+                BypassedByBitPerfect(bitPerfectReady) {
+                    SettingsRow(
+                        icon = SfIcons.AutoAwesome,
+                        title = automixStyleTitle,
+                        subtitle = stringResource(R.string.automix_style_subtitle),
+                        value = automixStyle.localizedLabel(),
+                        onClick = { onOpenChoice(SettingsChoiceKind.AUTOMIX_STYLE) },
                     )
                 }
             }
@@ -2072,6 +2106,33 @@ fun SettingsScreen(
                     onClick = { AppSettings.setLegacyMeshGradient(!legacyMeshGradient) },
                 )
             }
+            val appleMusicBlurTitle = "Rockly Flow (Beta)"
+            row(appleMusicBlurTitle, "background", "player", "blur", "flow", "rockly", "beta") {
+                // Menyalakan lewat popup Beta; mematikan langsung.
+                val onRocklyToggle: (Boolean) -> Unit = { on ->
+                    if (on) {
+                        rocklyGateLocked = !AppSettings.rocklyStarGateDone()
+                        showRocklyBeta = true
+                    } else {
+                        AppSettings.setAppleMusicBlur(false)
+                    }
+                }
+                SettingsRow(
+                    icon = SfIcons.Gradient,
+                    title = appleMusicBlurTitle,
+                    subtitle = "Smooth, deep artwork blur backdrop behind player controls",
+                    trailing = {
+                        // Di-reset tiap popup ditutup tanpa menyalakan, supaya thumb balik ke off.
+                        androidx.compose.runtime.key(rocklySwitchSync) {
+                            IosSwitch(
+                                checked = appleMusicBlur,
+                                onCheckedChange = onRocklyToggle,
+                            )
+                        }
+                    },
+                    onClick = { onRocklyToggle(!appleMusicBlur) },
+                )
+            }
         }
 
         if (shows(SettingsCategory.LANGUAGE)) SearchableSettingsGroup(search, header = stringResource(R.string.language)) {
@@ -2117,11 +2178,20 @@ fun SettingsScreen(
         // The version line is the page's colophon, not a setting: it belongs to
         // the whole list, so it goes when the list is narrowed to a few rows.
         if (section == null && searchQuery.isBlank()) {
-            Box(
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(top = 14.dp),
-                contentAlignment = Alignment.Center,
+                    .padding(top = 14.dp)
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f))
+                    .border(
+                        width = 0.5.dp,
+                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.14f),
+                        shape = RoundedCornerShape(20.dp),
+                    )
+                    .padding(16.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 // A name, not a button: the fork's own mark. It opens
                 // nothing — the upstream donation link it used to carry is
@@ -2162,6 +2232,26 @@ fun SettingsScreen(
                 )
             }
         }
+    }
+
+    if (showRocklyBeta) {
+        com.music.zenith.ui.components.RocklyFlowBetaDialog(
+            locked = rocklyGateLocked,
+            onStarred = {
+                AppSettings.markRocklyStarGateDone()
+                rocklyGateLocked = false
+                showRocklyBeta = false
+                AppSettings.setAppleMusicBlur(true)
+            },
+            onEnable = {
+                showRocklyBeta = false
+                AppSettings.setAppleMusicBlur(true)
+            },
+            onDismiss = {
+                showRocklyBeta = false
+                rocklySwitchSync++
+            },
+        )
     }
 
     if (confirmSongShrink) {
@@ -2531,6 +2621,25 @@ private fun AutomixPerformanceMode.localizedLabel(): String = stringResource(
     },
 )
 
+@Composable
+private fun AutomixTransitionLength.localizedLabel(): String = stringResource(
+    when (this) {
+        AutomixTransitionLength.AUTO -> R.string.automix_length_auto
+        AutomixTransitionLength.SHORT -> R.string.automix_length_short
+        AutomixTransitionLength.LONG -> R.string.automix_length_long
+    },
+)
+
+@Composable
+private fun AutomixTransitionStyle.localizedLabel(): String = stringResource(
+    when (this) {
+        AutomixTransitionStyle.AUTO -> R.string.automix_style_auto
+        AutomixTransitionStyle.FILTER -> R.string.automix_style_filter
+        AutomixTransitionStyle.CROSSFADE -> R.string.automix_style_crossfade
+        AutomixTransitionStyle.BLEND -> R.string.automix_style_blend
+    },
+)
+
 /**
  * Hands the device's own effect panel this app's audio session.
  *
@@ -2539,13 +2648,71 @@ private fun AutomixPerformanceMode.localizedLabel(): String = stringResource(
  */
 internal fun openEqualizer(context: Context, sessionId: Int) {
     val intent = Intent(AudioEffect.ACTION_DISPLAY_AUDIO_EFFECT_CONTROL_PANEL).apply {
-        putExtra(AudioEffect.EXTRA_AUDIO_SESSION, sessionId)
+        // Selalu dikirim: sebagian panel langsung menutup diri tanpa extra ini (0 = mix global).
+        putExtra(AudioEffect.EXTRA_AUDIO_SESSION, sessionId.coerceAtLeast(0))
         putExtra(AudioEffect.EXTRA_PACKAGE_NAME, context.packageName)
         putExtra(AudioEffect.EXTRA_CONTENT_TYPE, AudioEffect.CONTENT_TYPE_MUSIC)
     }
-    runCatching { context.startActivity(intent) }.onFailure {
-        Toast.makeText(context, context.getString(R.string.no_equalizer), Toast.LENGTH_SHORT).show()
+    val pm = context.packageManager
+    // Semua panel yang terdaftar, pilihan bawaan sistem lebih dulu.
+    val preferred = pm.resolveActivity(intent, 0)?.activityInfo
+    val panels = pm.queryIntentActivities(intent, 0)
+        .map { it.activityInfo }
+        .filter { it.exported }
+        .sortedByDescending { it.packageName == preferred?.packageName && it.name == preferred.name }
+        .map { Intent(intent).setClassName(it.packageName, it.name) }
+    launchEqualizerPanel(context, panels, 0)
+}
+
+/** Panel yang kembali secepat ini dianggap gagal terbuka. */
+private const val EQUALIZER_BOUNCE_MS = 600L
+
+private fun launchEqualizerPanel(context: Context, panels: List<Intent>, index: Int) {
+    val panel = panels.getOrNull(index) ?: return openSoundSettings(context)
+    val next = { launchEqualizerPanel(context, panels, index + 1) }
+    val activity = context.findActivity()
+    val host = activity as? androidx.activity.ComponentActivity
+    if (host == null) {
+        if (activity == null) panel.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        if (runCatching { context.startActivity(panel) }.isFailure) next()
+        return
     }
+    // startActivityForResult: panel memeriksa getCallingPackage(), dan hasilnya
+    // memberi tahu kalau panel langsung menutup diri.
+    var launchedAt = 0L
+    var launcher: androidx.activity.result.ActivityResultLauncher<Intent>? = null
+    launcher = host.activityResultRegistry.register(
+        "system_equalizer_$index",
+        androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult(),
+    ) { result ->
+        launcher?.unregister()
+        val bounced = result.resultCode == Activity.RESULT_CANCELED &&
+            android.os.SystemClock.elapsedRealtime() - launchedAt < EQUALIZER_BOUNCE_MS
+        if (bounced) next()
+    }
+    launchedAt = android.os.SystemClock.elapsedRealtime()
+    if (runCatching { launcher.launch(panel) }.isFailure) {
+        launcher.unregister()
+        next()
+    }
+}
+
+private fun openSoundSettings(context: Context) {
+    val soundSettings = Intent(Settings.ACTION_SOUND_SETTINGS).apply {
+        if (context.findActivity() == null) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+    if (soundSettings.resolveActivity(context.packageManager) != null &&
+        runCatching { context.startActivity(soundSettings) }.isSuccess
+    ) {
+        return
+    }
+    Toast.makeText(context, context.getString(R.string.no_equalizer), Toast.LENGTH_SHORT).show()
+}
+
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
 }
 
 /** Above this, the cache limit slider's subtitle warns rather than reassures. */
@@ -3303,6 +3470,8 @@ enum class SettingsChoiceKind(@param:StringRes val title: Int) {
     AUDIO_QUALITY_CELLULAR(R.string.on_mobile_data),
     DOWNLOAD_QUALITY(R.string.download_quality),
     AUTOMIX_PERFORMANCE(R.string.automix_performance),
+    AUTOMIX_LENGTH(R.string.automix_length),
+    AUTOMIX_STYLE(R.string.automix_style),
     BIT_PERFECT(R.string.bit_perfect_output),
     FONT(R.string.font),
     ACCENT(R.string.accent_color),
@@ -4320,6 +4489,51 @@ fun SettingsChoicePage(
                     footer = stringResource(R.string.automix_performance_warning),
                 ) { mode ->
                     AppSettings.setAutomixPerformanceMode(mode)
+                    onChosen()
+                }
+            }
+
+            SettingsChoiceKind.AUTOMIX_LENGTH -> {
+                val selected by AppSettings.automixTransitionLength.collectAsStateWithLifecycle()
+                ChoiceGroup(
+                    options = AutomixTransitionLength.entries,
+                    selected = selected,
+                    label = { it.localizedLabel() },
+                    detail = {
+                        stringResource(
+                            when (it) {
+                                AutomixTransitionLength.AUTO -> R.string.automix_length_auto_subtitle
+                                AutomixTransitionLength.SHORT -> R.string.automix_length_short_subtitle
+                                AutomixTransitionLength.LONG -> R.string.automix_length_long_subtitle
+                            },
+                        )
+                    },
+                    footer = stringResource(R.string.automix_custom_footer),
+                ) { length ->
+                    AppSettings.setAutomixTransitionLength(length)
+                    onChosen()
+                }
+            }
+
+            SettingsChoiceKind.AUTOMIX_STYLE -> {
+                val selected by AppSettings.automixTransitionStyle.collectAsStateWithLifecycle()
+                ChoiceGroup(
+                    options = AutomixTransitionStyle.entries,
+                    selected = selected,
+                    label = { it.localizedLabel() },
+                    detail = {
+                        stringResource(
+                            when (it) {
+                                AutomixTransitionStyle.AUTO -> R.string.automix_style_auto_subtitle
+                                AutomixTransitionStyle.FILTER -> R.string.automix_style_filter_subtitle
+                                AutomixTransitionStyle.CROSSFADE -> R.string.automix_style_crossfade_subtitle
+                                AutomixTransitionStyle.BLEND -> R.string.automix_style_blend_subtitle
+                            },
+                        )
+                    },
+                    footer = stringResource(R.string.automix_custom_footer),
+                ) { style ->
+                    AppSettings.setAutomixTransitionStyle(style)
                     onChosen()
                 }
             }
