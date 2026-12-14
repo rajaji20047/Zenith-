@@ -95,8 +95,9 @@ class LoopMixSession private constructor(
     }
 
     fun close() {
-        outPort.disarm()
-        inPort.disarm()
+        // A session discarded before attach() has no ports yet.
+        if (::outPort.isInitialized) outPort.disarm()
+        if (::inPort.isInitialized) inPort.disarm()
         renderer.close()
     }
 
