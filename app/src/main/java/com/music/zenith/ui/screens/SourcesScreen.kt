@@ -37,21 +37,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.Bluetooth
-import androidx.compose.material.icons.rounded.Cloud
-import androidx.compose.material.icons.rounded.DeleteSweep
-import androidx.compose.material.icons.rounded.Dns
-import androidx.compose.material.icons.rounded.Download
-import androidx.compose.material.icons.rounded.FileDownloadOff
-import androidx.compose.material.icons.rounded.DragHandle
-import androidx.compose.material.icons.rounded.Storage
-import androidx.compose.material.icons.rounded.Extension
-import androidx.compose.material.icons.rounded.GraphicEq
-import androidx.compose.material.icons.rounded.PlayCircle
-import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import com.music.zenith.ui.components.IosSwitch
@@ -170,67 +155,65 @@ fun SourcesScreen(
     val sonoraState by SonoraSession.state.collectAsStateWithLifecycle()
     val sonoraScope = rememberCoroutineScope()
 
-    /** Refresh-all run state: the per-source progress and the final summary. */
-    val refreshScope = rememberCoroutineScope()
-    var refreshing by remember { mutableStateOf(false) }
-    var refreshDone by remember { mutableIntStateOf(0) }
-    var refreshTotal by remember { mutableIntStateOf(0) }
-    var refreshSummary by remember { mutableStateOf<String?>(null) }
+    /**
+     * Live manifest version per source, where it differs from the version
+     * stored for it — an update is waiting on that row. Filled by the probe
+     * below and cleared by [updateSource] once the new version is stored.
+     */
+    val updates = remember { mutableStateMapOf<String, String>() }
+
+    /** Sources whose waiting update is being applied right now. */
+    var updating by remember { mutableStateOf<Set<String>>(emptySet()) }
+    val updateScope = rememberCoroutineScope()
 
     /**
-     * Refreshes every addon source that can be asked right now, one at a
-     * time and in the order the screen lists them — the probe above, on
-     * demand and with the caches dropped first, so a manifest that changed
-     * since the screen opened is read again instead of answered from the
-     * 10-minute cache. A failure on one source is a line in the summary,
-     * not a stop: the loop keeps going, and the summary says how many came
-     * back and how many did not.
+     * Applies one addon's waiting update: drops its caches and re-reads the
+     * live manifest — [AddonSource.refresh], the same engine the old
+     * refresh-all row ran over every source — then stores the version that
+     * manifest declares, which is what makes the row's Update pill go away.
+     * The health check inside the refresh already re-records the policy
+     * fields, so new quality options and download/lossless switches arrive
+     * with the version rather than trailing it.
      *
-     * Nothing here changes whether a source is on, where it sits, or what
-     * is stored for it, except the manifest fields the health check already
-     * writes and the label the probe already keeps. The icon stays disabled
-     * while a run is going, so a second tap cannot start a second run over
-     * the first one.
+     * A failure leaves everything as it was: the pill stays, the stored
+     * version stays, and the health line says what happened, so the update
+     * can simply be tapped again. One source updating blocks nothing else
+     * on the screen — [updating] only stops a second tap on the same pill
+     * starting a second run over the first.
      */
-    fun refreshAll() {
-        if (refreshing) return
-        val targets = configs.filter { it.isRefreshable() }
-        if (targets.isEmpty()) return
-        refreshing = true
-        refreshDone = 0
-        refreshTotal = targets.size
-        refreshSummary = null
-        refreshScope.launch {
-            var ok = 0
-            var failed = 0
-            targets.forEach { config ->
-                // The instance is resolved here, on the main thread, like
-                // the probe does — only the network work goes to IO.
-                val addon = SourceRegistry.instance(config.id) as? AddonSource
-                // The probe's shape exactly: the health check on IO, the
-                // row and the label written back on the main thread.
-                val outcome = withContext(Dispatchers.IO) {
-                    runCatching {
-                        val source = addon ?: error("Source not loaded")
-                        val found = source.refresh()
-                        val named = runCatching { source.manifestName() }.getOrNull()
-                        found to named
-                    }.getOrElse { SourceHealth.Unreachable(it.message ?: "Failed") to null }
-                }
-                health[config.id] = outcome.first
-                val named = outcome.second
-                if (named != null && named != config.label) {
-                    SourceRegistry.update(config.copy(label = named))
-                }
-                if (outcome.first.isOk) ok++ else failed++
-                refreshDone++
+    fun updateSource(config: SourceConfig) {
+        if (config.id in updating) return
+        updating = updating + config.id
+        updateScope.launch {
+            // The instance is resolved here, on the main thread, like the
+            // probe does — only the network work goes to IO.
+            val addon = SourceRegistry.instance(config.id) as? AddonSource
+            val outcome = withContext(Dispatchers.IO) {
+                runCatching {
+                    val source = addon ?: error("Source not loaded")
+                    val found = source.refresh()
+                    // Read back only what a successful check just cached;
+                    // on failure these would merely retry a dead server.
+                    val named =
+                        if (found.isOk) runCatching { source.manifestName() }.getOrNull() else null
+                    val version =
+                        if (found.isOk) runCatching { source.manifestVersion() }.getOrNull() else null
+                    Triple(found, named, version)
+                }.getOrElse { Triple(SourceHealth.Unreachable(it.message ?: "Failed"), null, null) }
             }
-            refreshing = false
-            refreshSummary = if (failed == 0) {
-                context.getString(R.string.refresh_all_success, ok)
-            } else {
-                context.getString(R.string.refresh_partial, ok, targets.size, failed)
+            health[config.id] = outcome.first
+            // Fresh config for the label write: the refresh may have just
+            // recorded policy fields, and writing the captured config back
+            // would undo them.
+            val current = SourceRegistry.config(config.id)
+            if (current != null && outcome.second != null && outcome.second != current.label) {
+                SourceRegistry.update(current.copy(label = outcome.second))
             }
+            if (outcome.third != null) {
+                SourceRegistry.storeManifestVersion(config.id, outcome.third)
+                updates.remove(config.id)
+            }
+            updating = updating - config.id
         }
     }
 
@@ -259,9 +242,38 @@ fun SourcesScreen(
             // the [configs] it is reading. A rename on the addon's side is
             // picked up the next time this screen is opened.
             if (source is AddonSource) {
-                val named = withContext(Dispatchers.IO) { runCatching { source.manifestName() }.getOrNull() }
-                if (named != null && named != config.label) {
-                    SourceRegistry.update(config.copy(label = named))
+                val (named, liveVersion) = withContext(Dispatchers.IO) {
+                    runCatching { source.manifestName() }.getOrNull() to
+                        runCatching { source.manifestVersion() }.getOrNull()
+                }
+                // Fresh config for the label write: the health check above
+                // may have just recorded policy fields, and writing the
+                // captured config back would undo them.
+                val current = SourceRegistry.config(config.id) ?: config
+                if (named != null && named != current.label) {
+                    SourceRegistry.update(current.copy(label = named))
+                }
+                // Update detection, off the manifest the probe already
+                // fetched. The stored version is written only by applying
+                // an update, by the editor saving, or by the silent
+                // adoption below — never by this probe otherwise, or the
+                // new version would be stored before anyone was offered it
+                // and no Update pill could ever show. A gated addon never
+                // reaches here (the probe does not contact it), a
+                // no-manifest addon has no version to read, and the in-app
+                // Mono/Sonora manifests never change theirs, so none of
+                // those rows grows a pill.
+                if (liveVersion != null) {
+                    val stored = SourceRegistry.config(config.id)?.manifestVersion.orEmpty()
+                    when {
+                        // First sight of a version for a source stored
+                        // before versions were kept: adopt it quietly, so
+                        // existing sources don't all sprout pills at once.
+                        stored.isBlank() ->
+                            SourceRegistry.storeManifestVersion(config.id, liveVersion)
+                        stored != liveVersion -> updates[config.id] = liveVersion
+                        else -> updates.remove(config.id)
+                    }
                 }
             }
         }
@@ -304,9 +316,6 @@ fun SourcesScreen(
         val addons = configs.filter { it.kind.isUserAdded }
         val fixed = configs.filterNot { it.kind.isUserAdded }
             .sortedBy { it.kind.rank }
-
-        /** Addon sources a refresh can ask right now — see [SourceConfig.isRefreshable]. */
-        val refreshable = addons.filter { it.isRefreshable() }
 
         val row: @Composable (Int, SourceConfig, (@Composable () -> Unit)?) -> Unit =
             { position, config, handle ->
@@ -357,6 +366,15 @@ fun SourcesScreen(
                             SourceRegistry.setEnabled(config.id, enabled)
                         }
                     },
+                    // A newer manifest than the version stored for this
+                    // source: the row offers to apply it. Compared against
+                    // the stored version here, not just the probe's map,
+                    // so the pill clears the moment an apply stores the
+                    // new version — in this list and the module list alike,
+                    // since both draw through this lambda.
+                    updateAvailable = updates[config.id]?.let { it != config.manifestVersion } == true,
+                    updating = config.id in updating,
+                    onUpdate = { updateSource(config) },
                     handle = handle,
                 )
             }
@@ -406,31 +424,6 @@ fun SourcesScreen(
             AddSourceRow(
                 onClick = { onEditSource(SourceConfig(kind = SourceKind.ADDON)) },
             )
-
-            // Refresh-all: one tap re-checks every addon source, with the
-            // caches dropped first. It lives at the bottom of this group,
-            // with the list it refreshes, because there is no header action
-            // row on this screen to put it in: the title is a floating pill
-            // owned by the activity, and a group header is text only. The
-            // row follows the WebDAV/SMB Test rows below — the icon names
-            // the action, and the title carries the progress and then the
-            // summary, so nothing new had to be invented for the feedback.
-            // Hidden when no source can be asked right now, so it never
-            // appears as a control that would do nothing.
-            if (refreshable.isNotEmpty()) {
-                RowDivider()
-                SettingsRow(
-                    icon = Icons.Rounded.Refresh,
-                    title = if (refreshing) {
-                        stringResource(R.string.refreshing_sources, refreshDone, refreshTotal)
-                    } else {
-                        refreshSummary ?: stringResource(R.string.refresh_all)
-                    },
-                    subtitle = stringResource(R.string.refresh_all_detail),
-                    enabled = !refreshing,
-                    onClick = { refreshAll() },
-                )
-            }
         }
 
         // Module sources: the same protocol as addons, listed on their own so
@@ -536,17 +529,6 @@ fun SourcesScreen(
     }
 
 }
-
-/**
- * Whether a refresh can ask this source right now: an addon with an
- * address, and not shut out waiting on a lossless output. The same gate
- * the probe applies, so the row only appears when it has something to do
- * and a tap never reports on a source that was never asked. Disabled
- * sources are still included — the switch says whether a source is
- * wanted, and the refresh says whether its server answers.
- */
-private fun SourceConfig.isRefreshable(): Boolean =
-    kind == SourceKind.ADDON && isComplete && !awaitsLosslessOutput
 
 /**
  * A personal library section: the server row, plus test and disconnect rows
@@ -940,6 +922,12 @@ private fun SourceRow(
     sonoraState: SonoraAuthState? = null,
     /** Opens the check that gets Sonora a pass. */
     onVerifySonora: (() -> Unit)? = null,
+    /** A newer manifest version than the stored one is waiting on this row. */
+    updateAvailable: Boolean = false,
+    /** That update is being applied right now. */
+    updating: Boolean = false,
+    /** Applies the waiting update. */
+    onUpdate: () -> Unit = {},
     handle: (@Composable () -> Unit)? = null,
 ) {
     val dimmed = !config.enabled || skippedByQuality || awaitingOutput != null
@@ -954,6 +942,9 @@ private fun SourceRow(
             awaitingOutput = awaitingOutput,
             onMetered = onMetered,
             ceiling = ceiling,
+            updateAvailable = updateAvailable,
+            updating = updating,
+            onUpdate = onUpdate,
             handle = handle,
         )
         // Read off the stored manifest, so it can be set while the addon
@@ -1054,6 +1045,12 @@ private fun SourceRowHeader(
     /** Which of the two ceilings [ceiling] is, so the row can name it. */
     onMetered: Boolean = false,
     ceiling: AudioQuality = AudioQuality.LOSSLESS,
+    /** A newer manifest version than the stored one is waiting on this row. */
+    updateAvailable: Boolean = false,
+    /** That update is being applied right now. */
+    updating: Boolean = false,
+    /** Applies the waiting update. */
+    onUpdate: () -> Unit = {},
     /**
      * The drag grip, for a row whose position is the user's to set. Passed in
      * rather than drawn here because the gesture belongs to the list that knows
@@ -1182,6 +1179,16 @@ private fun SourceRowHeader(
                 }
             }
         }
+        // The waiting update, beside the switch where a module store puts
+        // it. Hidden while the addon is shut out waiting on a lossless
+        // output: it is not to be contacted at all then, so offering an
+        // apply that could only be refused would be a control that lies.
+        // Outside the column's dimming, like the switch — a source that is
+        // off still has an update worth applying for when it comes back on.
+        if (updateAvailable && awaitingOutput == null) {
+            Spacer(Modifier.width(8.dp))
+            SourceUpdatePill(updating = updating, onUpdate = onUpdate)
+        }
         Spacer(Modifier.width(8.dp))
         IosSwitch(
             checked = config.enabled,
@@ -1194,6 +1201,43 @@ private fun SourceRowHeader(
             Spacer(Modifier.width(4.dp))
             handle()
         }
+    }
+}
+
+/**
+ * The Update pill on a source row whose manifest has moved past the version
+ * stored for it — the filled quality pill's shape, because that is this
+ * screen's pill, with a download glyph naming what a tap does. While the
+ * update applies it dims and says so in words, the way the Test rows do,
+ * and it cannot be tapped again until the run finishes either way.
+ */
+@Composable
+private fun SourceUpdatePill(
+    updating: Boolean,
+    onUpdate: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .alpha(if (updating) 0.6f else 1f)
+            .clip(RoundedCornerShape(percent = 50))
+            .background(MaterialTheme.colorScheme.primary)
+            .clickable(enabled = !updating, role = Role.Button, onClick = onUpdate)
+            .padding(horizontal = 12.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(
+            imageVector = SfIcons.Download,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onPrimary,
+            modifier = Modifier.size(15.dp),
+        )
+        Spacer(Modifier.width(4.dp))
+        Text(
+            text = stringResource(if (updating) R.string.source_updating else R.string.source_update),
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.onPrimary,
+            maxLines = 1,
+        )
     }
 }
 

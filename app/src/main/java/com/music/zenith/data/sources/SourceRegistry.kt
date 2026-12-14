@@ -68,6 +68,18 @@ data class SourceConfig(
      * plain addon, and an edit keeps whatever the stored config already said.
      */
     val isModuleSource: Boolean = false,
+    /**
+     * The manifest version this source was last updated to — what the live
+     * manifest is compared against to offer an update on the sources
+     * screen. Unlike the policy fields above it is NOT refreshed whenever
+     * the manifest is read: that would store the new version before the
+     * update was ever offered, and no update could ever show. Written only
+     * when an update is applied, when the editor saves, or silently the
+     * first time a source stored before this existed is seen. Blank means
+     * no version is known — a no-manifest addon, or a config that predates
+     * this field, which decodes blank and adopts the live version quietly.
+     */
+    val manifestVersion: String = "",
 ) {
     /** The entry of [qualityOptions] in force: the pick while the addon still lists it, else its first. */
     val activeQuality: AddonQualityOption?
@@ -82,6 +94,7 @@ data class SourceConfig(
             allowDownloads = other.allowDownloads,
             checkValidLossless = other.checkValidLossless,
             qualityOptions = other.qualityOptions,
+            manifestVersion = other.manifestVersion,
         )
 
     /** What the sources screen and the player show. Never blank. */
@@ -294,6 +307,29 @@ object SourceRegistry {
         )
     }
 
+    /**
+     * Records the manifest version a source has been updated to.
+     *
+     * Separate from [updatePolicy] on purpose: the policy fields follow the
+     * manifest on every read, while the version must lag behind it — the
+     * gap between the two is exactly what an update offer is. Called when
+     * an update is applied on the sources screen, and once silently for a
+     * source whose stored config predates version keeping. Like
+     * [updatePolicy], it does not rebuild the source: nothing about where
+     * it points has changed, and the instance that just refreshed should
+     * keep the manifest it warmed.
+     */
+    fun storeManifestVersion(configId: String, version: String) {
+        val current = config(configId) ?: return
+        if (current.manifestVersion == version) return
+        TrackLog.d(TAG, "${current.displayName}: manifest version now $version")
+        publish(
+            configs.value.map {
+                if (it.id == configId) it.copy(manifestVersion = version) else it
+            },
+        )
+    }
+
     /** The common eligibility gate used by playback and download source walks. */
     internal fun enabledConfigs(configs: List<SourceConfig>): List<SourceConfig> =
         configs.filter { it.enabled && it.isComplete }
@@ -487,6 +523,10 @@ object SourceRegistry {
                     allowDownloads = detected.manifest.downloadsAllowed,
                     checkValidLossless = detected.manifest.requiresLosslessOutput,
                     qualityOptions = detected.manifest.qualityOptions,
+                    // Saving is applying: the version just identified is the
+                    // one stored, so a fresh source shows no update pill
+                    // and an edited one tracks its new server from here.
+                    manifestVersion = detected.manifest.version,
                     // The address may now name a different addon, whose list
                     // this pick was never on.
                     pickedQuality = existing?.pickedQuality?.takeIf { picked ->
@@ -503,6 +543,9 @@ object SourceRegistry {
                     label = existing?.label.orEmpty(),
                     qualityOptions = emptyList(),
                     pickedQuality = null,
+                    // A module index publishes no manifest version; reset
+                    // rather than keep an addon's, if this edit changed kind.
+                    manifestVersion = "",
                 ),
             )
             is DetectedFormat.Unsupported -> Result.failure(AddonException(detected.reason))

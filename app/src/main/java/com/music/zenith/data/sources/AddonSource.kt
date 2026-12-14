@@ -184,6 +184,23 @@ class AddonSource(
     suspend fun manifestName(): String? =
         if (shutOut("its name")) null else client.manifest().getOrNull()?.displayName?.ifBlank { null }
 
+    /**
+     * The version the addon's manifest declares, or null if it has not said.
+     *
+     * Read for update detection on the sources screen, and deliberately NOT
+     * stored by [health] or [recordPolicy] the way the policy fields are:
+     * the stored version is what the live one is compared against, so
+     * writing it on every read would erase the difference before anyone
+     * was offered the update. It is stored only when an update is applied,
+     * when the editor saves, or when a source that predates version
+     * keeping is first seen — see [SourceConfig.manifestVersion].
+     *
+     * Free after [health], like [manifestName] — same cached manifest, same
+     * shut-out guard, so a gated addon is not contacted for this either.
+     */
+    suspend fun manifestVersion(): String? =
+        if (shutOut("its version")) null else client.manifest().getOrNull()?.version?.ifBlank { null }
+
     // ── Search ────────────────────────────────────────────────────────────
 
     /**
