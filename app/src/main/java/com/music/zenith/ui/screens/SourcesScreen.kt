@@ -206,11 +206,13 @@ fun SourcesScreen(
             // recorded policy fields, and writing the captured config back
             // would undo them.
             val current = SourceRegistry.config(config.id)
-            if (current != null && outcome.second != null && outcome.second != current.label) {
-                SourceRegistry.update(current.copy(label = outcome.second))
+            val named = outcome.second
+            val version = outcome.third
+            if (current != null && named != null && named != current.label) {
+                SourceRegistry.update(current.copy(label = named))
             }
-            if (outcome.third != null) {
-                SourceRegistry.storeManifestVersion(config.id, outcome.third)
+            if (version != null) {
+                SourceRegistry.storeManifestVersion(config.id, version)
                 updates.remove(config.id)
             }
             updating = updating - config.id
