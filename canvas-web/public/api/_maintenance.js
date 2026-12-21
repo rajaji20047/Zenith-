@@ -4,6 +4,8 @@ const PROJECT_ID = "zenith-canvas-17133";
 const FS = "https://firestore.googleapis.com/v1/projects/" + PROJECT_ID + "/databases/(default)/documents";
 const DOC_URL = FS + "/config/maintenance";
 const CACHE_MS = 5000;
+const TEST_URL = FS + "/config/testuser_";
+const testCache = new Map();
 const tokenCache = { value: "", exp: 0 };
 let stateCache = { value: { on: false, message: "", by: "" }, exp: 0 };
 
@@ -69,8 +71,44 @@ async function getMaintenance(fresh) {
   return stateCache.value;
 }
 
+async function notifyDiscord(state) {
+  const url = process.env.DISCORD_STATUS_WEBHOOK_URL;
+  if (!url) {
+    console.error("DISCORD_STATUS_WEBHOOK_URL is not set");
+    return;
+  }
+  const embed = state.on
+    ? {
+        title: "\uD83D\uDEE0 Server maintenance",
+        description: state.message || "Zenith Canvas is under maintenance. We will be back soon.",
+        color: 0xf59e0b
+      }
+    : {
+        title: "\u2705 Server is back online",
+        description: "Zenith Canvas is up and running again. Thanks for your patience!",
+        color: 0x22c55e
+      };
+  embed.timestamp = new Date().toISOString();
+  try {
+    const res = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        username: process.env.DISCORD_STATUS_USERNAME || "Zenith Canvas",
+        embeds: [embed],
+        allowed_mentions: { parse: [] }
+      }),
+      signal: AbortSignal.timeout(5000)
+    });
+    if (!res.ok) console.error("discord status webhook", res.status, await res.text());
+  } catch (error) {
+    console.error("discord status webhook", error);
+  }
+}
+
 async function setMaintenance(on, message, by) {
   const token = await googleToken();
+  const previous = await getMaintenance(true);
   const cleanMessage = String(message || "").trim().slice(0, 200);
   const cleanBy = String(by || "").slice(0, 100);
   const res = await fetch(
@@ -92,6 +130,9 @@ async function setMaintenance(on, message, by) {
   if (!res.ok) throw new Error("firestore patch " + res.status);
   const value = { on: !!on, message: cleanMessage, by: cleanBy };
   stateCache = { value, exp: Date.now() + CACHE_MS };
+  if (previous.on !== value.on || (value.on && previous.message !== value.message)) {
+    await notifyDiscord(value);
+  }
   return value;
 }
 
@@ -115,7 +156,59 @@ function readSession(req) {
 
 const adminCache = new Map();
 
+async function isTestUser(uid) {
+  const key = String(uid);
+  const now = Date.now();
+  const hit = testCache.get(key);
+  if (hit && now < hit.exp) return hit.value;
+  let value = false;
+  try {
+    const token = await googleToken();
+    const res = await fetch(TEST_URL + encodeURIComponent(key), {
+      headers: { Authorization: "Bearer " + token },
+      signal: AbortSignal.timeout(5000)
+    });
+    if (res.ok) {
+      const doc = await res.json();
+      value = !!(doc.fields && doc.fields.enabled && doc.fields.enabled.booleanValue === true);
+    } else if (res.status !== 404) {
+      return false;
+    }
+  } catch (error) {
+    return false;
+  }
+  testCache.set(key, { value, exp: now + CACHE_MS });
+  return value;
+}
+
+async function setTestUser(uid, on) {
+  const key = String(uid);
+  const token = await googleToken();
+  const res = await fetch(
+    TEST_URL + encodeURIComponent(key) + "?updateMask.fieldPaths=enabled&updateMask.fieldPaths=updatedAt",
+    {
+      method: "PATCH",
+      headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        fields: {
+          enabled: { booleanValue: !!on },
+          updatedAt: { timestampValue: new Date().toISOString() }
+        }
+      }),
+      signal: AbortSignal.timeout(8000)
+    }
+  );
+  if (!res.ok) throw new Error("firestore patch " + res.status);
+  testCache.set(key, { value: !!on, exp: Date.now() + CACHE_MS });
+  return !!on;
+}
+
 async function isAdminUid(uid) {
+  if (!(await isRealAdminUid(uid))) return false;
+  return !(await isTestUser(uid));
+}
+
+async function isRealAdminUid(uid) {
   const key = String(uid);
   const now = Date.now();
   const hit = adminCache.get(key);
@@ -150,4 +243,4 @@ async function isMaintenance(req) {
   return true;
 }
 
-module.exports = { googleToken, getMaintenance, setMaintenance, isMaintenance, readSession, isAdminUid };
+module.exports = { googleToken, getMaintenance, setMaintenance, isMaintenance, readSession, isAdminUid, isTestUser, setTestUser };
