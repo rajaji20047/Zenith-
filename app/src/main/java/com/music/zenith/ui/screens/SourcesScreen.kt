@@ -153,6 +153,7 @@ fun SourcesScreen(
     /** Whether Sonora holds a live pass, so its row can offer the check. */
     val sonoraState by SonoraSession.state.collectAsStateWithLifecycle()
     val sonoraScope = rememberCoroutineScope()
+    val context = LocalContext.current
 
     /**
      * Live manifest version per source, where it differs from the version
