@@ -2,7 +2,11 @@ package com.music.zenith.ui.components
 
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.unit.dp
@@ -46,10 +50,14 @@ fun Modifier.optimizedHazeEffect(
  *
  * [fill] alone stands in where the blur can't be drawn.
  */
-fun menuFrost(fill: Color, alpha: Float = MENU_FROST_ALPHA): HazeStyle = HazeStyle(
+fun menuFrost(
+    fill: Color,
+    alpha: Float = MENU_FROST_ALPHA,
+    blurScale: Float = 1f,
+): HazeStyle = HazeStyle(
     backgroundColor = fill,
     tints = listOf(HazeTint(fill.copy(alpha = alpha))),
-    blurRadius = 24.dp,
+    blurRadius = 24.dp * blurScale,
     noiseFactor = 0f,
     fallbackTint = HazeTint(fill),
 )
@@ -66,7 +74,7 @@ fun Modifier.liveMenuFrost(
     fill: Color,
     alpha: Float = MENU_FROST_ALPHA,
 ): Modifier =
-    optimizedHazeEffect(state = state, style = menuFrost(fill, alpha)) {
+    optimizedHazeEffect(state = state, style = menuFrost(fill, alpha, popupBlurScale)) {
         inputScale = HazeInputScale.Fixed(LIVE_FROST_INPUT_SCALE)
     }
 
@@ -74,6 +82,24 @@ private const val LIVE_FROST_INPUT_SCALE = 0.10f
 
 /** How much of the menu panel's slab covers its frost, dark. */
 const val MENU_FROST_ALPHA = 0.80f
+
+const val POPUP_SHADE_DEFAULT = 0.40f
+const val POPUP_SHADE_DEFAULT_DARK = 0.65f
+
+/** How dark the wash over every popup's glass is; set by the app module. */
+var popupShadeAlpha: Float by mutableStateOf(POPUP_SHADE_DEFAULT)
+
+/** Kegelapan popup player: selalu mengikuti nilai mode gelap. */
+var playerPopupShadeAlpha: Float by mutableStateOf(POPUP_SHADE_DEFAULT)
+
+fun Modifier.playerPopupShade(): Modifier =
+    drawBehind { drawRect(POPUP_SHADE_COLOR, alpha = playerPopupShadeAlpha) }
+
+private val POPUP_SHADE_COLOR = Color(0xFF1F1A1C)
+
+/** Dark wash over a popup's glass, drawn under its content. [strength] softens it where the text is dark. */
+fun Modifier.popupShade(strength: Float = 1f): Modifier =
+    drawBehind { drawRect(POPUP_SHADE_COLOR, alpha = popupShadeAlpha * strength) }
 
 /** The menu panel's charcoal, and the player's — which is dark whatever the theme. */
 val MenuFrostDark = Color(0xFF1C1C1E)
@@ -96,9 +122,17 @@ const val PLAYER_GLASS_ALPHA_DARK = 0.55f
 /** Tint kaca player: abu-abu netral di tema terang, charcoal pekat di tema gelap. */
 @Composable
 fun playerGlassTint(): Color =
-    if (MaterialTheme.colorScheme.background.luminance() < 0.5f) PlayerGlassTintDark else PlayerGlassTint
+    navBarGlassTintDark?.copy(alpha = 1f)
+        ?: if (MaterialTheme.colorScheme.background.luminance() < 0.5f) PlayerGlassTintDark else PlayerGlassTint
+
+/** Tint kaca nav bar versi gelap, diisi modul app; null saat Liquid Glass mati. */
+var navBarGlassTintDark: Color? by mutableStateOf(null)
+
+/** Pengali blur popup player, diisi modul app; 1f = bawaan. */
+var popupBlurScale: Float by mutableStateOf(1f)
 
 /** Alpha tint kaca player sesuai tema aplikasi. */
 @Composable
 fun playerGlassAlpha(): Float =
-    if (MaterialTheme.colorScheme.background.luminance() < 0.5f) PLAYER_GLASS_ALPHA_DARK else PLAYER_GLASS_ALPHA
+    navBarGlassTintDark?.alpha
+        ?: if (MaterialTheme.colorScheme.background.luminance() < 0.5f) PLAYER_GLASS_ALPHA_DARK else PLAYER_GLASS_ALPHA

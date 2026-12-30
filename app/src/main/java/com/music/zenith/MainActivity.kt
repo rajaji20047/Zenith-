@@ -101,6 +101,7 @@ import androidx.compose.runtime.produceState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.focus.FocusRequester
@@ -397,6 +398,8 @@ import com.music.zenith.ui.replay.ReplayShareSheet
 import com.music.zenith.ui.replay.ReplayStories
 import com.music.zenith.ui.replay.ReplayStoryPage
 import com.music.zenith.ui.replay.rememberReplayState
+import com.music.zenith.ui.theme.ArtistPageTheme
+import com.music.zenith.ui.screens.ArtistInfoOverlay
 import com.music.zenith.ui.theme.ZenithTheme
 import com.music.zenith.ui.theme.rememberArtworkPalette
 import com.music.zenith.data.canvas.AppleArtistArtRepository
@@ -455,7 +458,7 @@ class MainActivity : AppCompatActivity() {
         }
         // Before the composition, so a cold launch from a widget's artwork has
         // the request already standing by the time ZenithApp first reads it.
-        PlayerDeepLink.consume(com.music.zenith.applemusicblur.AppleBlurCore.bind(intent))
+        PlayerDeepLink.consume(intent)
         JamInviteLink.consume(intent)
         // Likewise for a link tapped or shared from another app — see [MusicLink].
         MusicLink.consume(intent)
@@ -496,8 +499,10 @@ class MainActivity : AppCompatActivity() {
                 ThemeMode.LIGHT -> false
                 ThemeMode.DARK -> true
             }
-            LaunchedEffect(darkTheme) { AppSettings.syncGlassPresetTheme(darkTheme) }
-            ZenithTheme(darkTheme = darkTheme, font = appFont, accent = accentColor) {
+            // A forced-dark artist page takes the bars and buttons over it dark too.
+            val chromeDark = darkTheme || artistPageForcesDark
+            LaunchedEffect(chromeDark) { AppSettings.syncGlassPresetTheme(chromeDark) }
+            ZenithTheme(darkTheme = chromeDark, font = appFont, accent = accentColor) {
                 // The glass surfaces sample this layer, and a layer records only
                 // what is drawn into it — which, for Zenith, is a page that
                 // paints no background of its own. Everywhere a page is not
@@ -643,6 +648,7 @@ class MainActivity : AppCompatActivity() {
                     LocalMotionLyricLine provides { line, position, style, inactive, active, modifier ->
                         val motionWords = remember(line) { line.toMotionWords() }
                         val sparkle by AppSettings.lyricsSparkle.collectAsStateWithLifecycle()
+                        val luminaFlow by AppSettings.luminaFlow.collectAsStateWithLifecycle()
                         MotionLyricLine(
                             text = line.text,
                             words = motionWords,
@@ -652,6 +658,7 @@ class MainActivity : AppCompatActivity() {
                             activeColor = active,
                             modifier = modifier,
                             sparkle = sparkle,
+                            luminaGlow = luminaFlow,
                         )
                     },
                 ) {
@@ -740,6 +747,9 @@ class MainActivity : AppCompatActivity() {
         }
     }
 }
+
+/** True while the artist page on screen is forced dark by its setting. */
+private var artistPageForcesDark by mutableStateOf(false)
 
 /** Artis di bawah judul player yang baru diketuk; popup "Open artist" menunggu konfirmasi. */
 private data class ArtistPopupTarget(val id: String?, val name: String, val song: Song)
@@ -1164,8 +1174,13 @@ private fun ZenithApp(
         if (reorderTarget?.browseId != detail?.browseId) reorderTarget = null
     }
 
+    // A forced-dark artist page needs light status bar glyphs.
+    val darkArtistPage = AppSettings.artistPageAlwaysDark.collectAsStateWithLifecycle().value &&
+        detail?.type == BrowseType.ARTIST
+    androidx.compose.runtime.SideEffect { artistPageForcesDark = darkArtistPage }
     SystemBarIcons(
-        dark = !darkTheme && !showNowPlaying && route != AppRoute.Replay && replayStory == null && !onboardingVisible,
+        dark = !darkTheme && !darkArtistPage && !showNowPlaying && route != AppRoute.Replay &&
+            replayStory == null && !onboardingVisible,
     )
 
     val homeState by viewModel.home.collectAsStateWithLifecycle()
@@ -1591,6 +1606,8 @@ private fun ZenithApp(
     val exploreListState = rememberLazyListState()
     val moodGenreListState = rememberLazyListState()
     val libraryListState = rememberLazyListState()
+    val radioListState = rememberLazyListState()
+    val radioPull = rememberElasticRefreshState()
     val historyListState = rememberLazyListState()
     val libraryShowAllGridState = rememberLazyGridState()
     val moodsGridState = rememberLazyGridState()
@@ -1602,6 +1619,7 @@ private fun ZenithApp(
     val currentListState = when (selectedTab) {
         TAB_HOME -> homeListState
         TAB_EXPLORE -> exploreListState
+        TAB_RADIO -> radioListState
         TAB_LIBRARY -> libraryListState
         else -> if (selectedMoodGenre == null) searchListState else moodGenreListState
     }
@@ -1740,10 +1758,12 @@ private fun ZenithApp(
     val queueLabel = stringResource(R.string.queue)
     val sharedLinkLabel = stringResource(R.string.shared_link)
     val openedFileLabel = stringResource(R.string.opened_file)
-    val tabs = remember(homeLabel, exploreLabel, libraryLabel, searchLabel) {
+    val radioLabel = stringResource(R.string.radio)
+    val tabs = remember(homeLabel, exploreLabel, radioLabel, libraryLabel, searchLabel) {
         listOf(
             BottomTab(homeLabel, ZenithIcons.Home),
             BottomTab(exploreLabel, ZenithIcons.TabExplore),
+            BottomTab(radioLabel, com.music.zenith.ui.icons.SfIcons.Radio),
             BottomTab(libraryLabel, ZenithIcons.TabLibrary),
             BottomTab(searchLabel, ZenithIcons.TabSearch),
         )
@@ -1754,19 +1774,65 @@ private fun ZenithApp(
     // in right after Explore. Search still has to stay last: GlassNavBar
     // draws the final tab as its standalone circle.
     val listenTogetherTab by AppSettings.showListenTogetherTab.collectAsStateWithLifecycle()
+    val radioTab by AppSettings.showRadioTab.collectAsStateWithLifecycle()
     val searchTabSeparate by AppSettings.searchTabSeparate.collectAsStateWithLifecycle()
     val listenTogetherTabLabel = stringResource(R.string.listen_together_tab)
-    val barTabs = remember(tabs, listenTogetherTab, listenTogetherTabLabel) {
-        if (!listenTogetherTab) {
-            tabs
-        } else {
-            tabs.toMutableList().apply {
-                add(TAB_LIBRARY, BottomTab(listenTogetherTabLabel, Icons.Rounded.Groups))
+    // The page behind each bar slot, left to right. Radio and Together are
+    // optional and never both on (AppSettings enforces it); TAB_TOGETHER is
+    // not a page, its slot opens AppRoute.ListenTogether. Search stays last.
+    val barPages = remember(radioTab, listenTogetherTab) {
+        buildList {
+            add(TAB_HOME)
+            add(TAB_EXPLORE)
+            if (radioTab) add(TAB_RADIO)
+            if (listenTogetherTab) add(TAB_TOGETHER)
+            add(TAB_LIBRARY)
+            add(TAB_SEARCH)
+        }
+    }
+    val barTabs = remember(tabs, barPages, listenTogetherTabLabel) {
+        barPages.map { page ->
+            if (page == TAB_TOGETHER) {
+                BottomTab(listenTogetherTabLabel, Icons.Rounded.Groups)
+            } else {
+                tabs[page]
             }
         }
     }
+    // Radio switched off while its page is showing: fall back to Home.
+    LaunchedEffect(radioTab) {
+        if (!radioTab && selectedTab == TAB_RADIO) selectedTab = TAB_HOME
+    }
 
     val scope = rememberCoroutineScope()
+
+    // Radio tab: live stations, fetched the first time the tab opens.
+    var radioState by remember {
+        mutableStateOf<com.music.zenith.data.model.UiState<List<com.music.zenith.data.model.RadioShelf>>>(
+            com.music.zenith.data.model.UiState.Loading,
+        )
+    }
+    var radioRefreshing by remember { mutableStateOf(false) }
+    val loadRadio: () -> Unit = {
+        if (!radioRefreshing) {
+            radioRefreshing = true
+            scope.launch {
+                val shelves = runCatching { com.music.zenith.data.radio.RadioBrowser.loadShelves() }
+                    .getOrDefault(emptyList())
+                if (shelves.isNotEmpty()) {
+                    radioState = com.music.zenith.data.model.UiState.Success(shelves)
+                } else if (radioState !is com.music.zenith.data.model.UiState.Success) {
+                    radioState = com.music.zenith.data.model.UiState.Error(
+                        context.getString(R.string.radio_unavailable),
+                    )
+                }
+                radioRefreshing = false
+            }
+        }
+    }
+    LaunchedEffect(selectedTab) {
+        if (selectedTab == TAB_RADIO && radioState !is com.music.zenith.data.model.UiState.Success) loadRadio()
+    }
 
     // Copies tracks to the WebDAV server, leaving the local files alone.
     // A clash suspends the batch on WebDavUploads.conflict until the dialog
@@ -1882,12 +1948,17 @@ private fun ZenithApp(
         // A manual switch to the video version always shows the picture, even
         // with "Cover instead of video" on: that setting only covers videos
         // that start on their own.
-        val video = runCatching { YtMusicRepository.resolveVideo(song) }.getOrNull()
+        TrackLog.d("Player", "video picture requested for '${song.title}'", song.videoId)
+        val resolved = runCatching { YtMusicRepository.resolveVideo(song) }
+        resolved.exceptionOrNull()?.let { TrackLog.w("Player", "video resolve threw: $it", song.videoId) }
+        val video = resolved.getOrNull()
         val stillCurrent = c.currentMediaItem?.mediaId == song.videoId
         if (video == null || video.videoId == song.videoId) {
             TrackLog.w("Player", "video picture found no distinct video", song.videoId)
-            if (song.videoId !in missingVersions) missingVersions += song.videoId
-            if (stillCurrent) showQueueNotice(versionContext.getString(R.string.no_video_version))
+            // Gagal jaringan tidak boleh mengunci tombol sebagai "tidak ada video".
+            val confirmedMissing = YtMusicRepository.hasNoVideoVersion(song.videoId)
+            if (confirmedMissing && song.videoId !in missingVersions) missingVersions += song.videoId
+            if (stillCurrent && confirmedMissing) showQueueNotice(versionContext.getString(R.string.no_video_version))
             return
         }
         if (!stillCurrent) return
@@ -2035,6 +2106,22 @@ private fun ZenithApp(
             )
             c.playSongs(oneOffQueue, 0)
             // Start radio in the mini-player; the user opens the full view by tapping it.
+        }
+    }
+
+    /** Plays a live station from the Radio tab; tapping the one already loaded toggles it. */
+    val playStation: (com.music.zenith.data.model.RadioStation) -> Unit = { station ->
+        playRequestGeneration++
+        activeRadioSeed = null
+        scope.launch {
+            if (refusedByHost()) return@launch
+            val c = controller ?: return@launch
+            val song = com.music.zenith.data.radio.RadioBrowser.songFor(station)
+            if (c.currentMediaItem?.mediaId == song.videoId) {
+                if (c.isPlaying) c.pause() else c.play()
+            } else {
+                c.playSongs(listOf(song), 0)
+            }
         }
     }
 
@@ -3352,10 +3439,20 @@ private fun ZenithApp(
                             // A release page brings its own colour: let it come in over
                             // the cover's flight instead of snapping, while the page it
                             // replaces clears a little faster so the two don't ghost.
-                            fadeIn(tween(620, easing = androidx.compose.animation.core.LinearOutSlowInEasing)) togetherWith
-                                fadeOut(tween(340))
+                            // Fade through: the old page clears first and the release
+                            // fades in right after, so its content never shows on top
+                            // of the page it replaces before its own colour has arrived.
+                            fadeIn(
+                                tween(
+                                    560,
+                                    delayMillis = 90,
+                                    easing = androidx.compose.animation.core.LinearOutSlowInEasing,
+                                ),
+                            ) togetherWith fadeOut(tween(110))
                         } else {
-                            fadeIn(tween(180)) togetherWith fadeOut(tween(180))
+                            // Pages here paint no background of their own, so a plain
+                            // crossfade shows both at once. Out first, then in.
+                            fadeIn(tween(170, delayMillis = 90)) togetherWith fadeOut(tween(90))
                         }
                     },
                     modifier = Modifier
@@ -3816,6 +3913,7 @@ private fun ZenithApp(
                             // This page's songs being rearranged, drawn in place of its list.
                             val reordering = reorderTarget?.takeIf { it.browseId == page.browseId }
                             LaunchedEffect(page.browseId) { viewModel.resolvePlaylistOwnership(page.browseId) }
+                            ArtistPageTheme(isArtist = page.type == BrowseType.ARTIST) {
                             DetailScreen(
                                 page = page,
                                 currentSong = player.song,
@@ -3973,6 +4071,7 @@ private fun ZenithApp(
                                     null
                                 },
                             )
+                            }
                         } else when ((destination as? AppDestination.Tab)?.index ?: selectedTab) {
                             TAB_HOME -> HomeScreen(
                                 state = visibleHomeState,
@@ -4086,6 +4185,24 @@ private fun ZenithApp(
                                 onRefresh = { viewModel.refresh(MainViewModel.Feed.EXPLORE) },
                                 pullState = explorePull,
                                 contentPadding = listPadding,
+                            )
+                            TAB_RADIO -> com.music.zenith.ui.screens.RadioScreen(
+                                state = radioState,
+                                listState = radioListState,
+                                onRetry = loadRadio,
+                                refreshing = radioRefreshing &&
+                                    radioState is com.music.zenith.data.model.UiState.Success,
+                                onRefresh = loadRadio,
+                                pullState = radioPull,
+                                contentPadding = listPadding,
+                                onStationClick = playStation,
+                                detailFrame = { onBack, content ->
+                                    com.music.zenith.ui.screens.RadioGlassFrame(onBack, content)
+                                },
+                                playingStationId = player.song?.videoId
+                                    ?.takeIf { it.startsWith(com.music.zenith.data.radio.RadioBrowser.ID_PREFIX) }
+                                    ?.removePrefix(com.music.zenith.data.radio.RadioBrowser.ID_PREFIX),
+                                isPlaying = player.isPlaying,
                             )
                             TAB_SEARCH -> selectedMoodGenre?.let { category ->
                                 MoodGenrePlaylistsScreen(
@@ -4432,7 +4549,16 @@ private fun ZenithApp(
                 val chromePageColor = if (isDetailVisible) {
                     detail?.let { PageChromeTint.of(it.browseId) } ?: detailPalette.background
                 } else {
-                    MaterialTheme.colorScheme.background
+                    detail?.takeIf { isLocalDetail && route == null }?.let { PageChromeTint.of(it.browseId) }
+                        ?: MaterialTheme.colorScheme.background
+                }
+                // On a dark detail page the edges are a deeper tone of the same
+                // color, so they read as a shadow.
+                val chromeShaded = detail != null && route == null && chromePageColor.luminance() < 0.5f
+                val chromeFadeColor = if (chromeShaded) {
+                    androidx.compose.ui.graphics.lerp(chromePageColor, androidx.compose.ui.graphics.Color.Black, 0.35f)
+                } else {
+                    chromePageColor
                 }
                 // Aksen dari server untuk halaman artis yang punya logo (Apple Music
                 // atau komunitas); null di halaman lain, sehingga warna bawaan dipakai.
@@ -4485,8 +4611,16 @@ private fun ZenithApp(
                             results != null && searchSuggestions.isEmpty()
                     }
                 }
+                // New, Radio and Library headings sit under the bar just like Home's.
+                val tabHeadingListState = when (selectedTab) {
+                    TAB_EXPLORE -> exploreListState
+                    TAB_RADIO -> radioListState
+                    TAB_LIBRARY -> libraryListState
+                    else -> null
+                }?.takeIf { route == null && detail == null }
                 val headerListState = artistListState
                     ?: homeListState.takeIf { homeHeadingVisible }
+                    ?: tabHeadingListState
                     ?: replayListState.takeIf { route == AppRoute.Replay }
                 // Header (foto profil + pill) turun/naik antara posisi Home dan tab lain
                 // dengan spring sedikit membal, bukan loncat saat tab berpindah.
@@ -4525,7 +4659,7 @@ private fun ZenithApp(
                 }
                 if (reduceDynamicBlur || !glassActive || !progressiveBlur) {
                     BottomFadeScrim(
-                        pageColor = chromePageColor,
+                        pageColor = chromeFadeColor,
                         modifier = Modifier
                             .align(Alignment.TopCenter)
                             .rotate(180f)
@@ -4542,10 +4676,24 @@ private fun ZenithApp(
                     )
                     TopFadeBlur(
                         hazeState = hazeState,
-                        pageColor = chromePageColor,
+                        pageColor = chromeFadeColor,
                         modifier = Modifier
                             .align(Alignment.TopCenter)
-                            .graphicsLayer { alpha = topFadeAlpha * topFadeBlurHide },
+                            .graphicsLayer { alpha = topFadeAlpha * topFadeBlurHide }
+                            // The blur itself carries no color, so the shadow is laid over it.
+                            .drawWithContent {
+                                drawContent()
+                                if (chromeShaded) {
+                                    drawRect(
+                                        androidx.compose.ui.graphics.Brush.verticalGradient(
+                                            listOf(
+                                                chromeFadeColor.copy(alpha = 0.85f),
+                                                chromeFadeColor.copy(alpha = 0f),
+                                            ),
+                                        ),
+                                    )
+                                }
+                            },
                     )
                 }
 
@@ -5046,7 +5194,7 @@ private fun ZenithApp(
                     // Not the wash: by the foot of the screen the page has finished
                     // easing out of it and into this, so this is what is actually
                     // under the tab bar.
-                    pageColor = chromePageColor,
+                    pageColor = chromeFadeColor,
                     modifier = Modifier.align(Alignment.BottomCenter),
                 )
 
@@ -5065,15 +5213,12 @@ private fun ZenithApp(
                 // One tab handler, whichever bar is drawing it.
                 // A tab is a fresh start: everything pushed over the old one —
                 // routes and release pages alike — goes with it.
-                // The bar's position of the highlighted tab. With the Listen
-                // Together tab on, it sits at TAB_LIBRARY (right of Explore)
-                // and Library and Search each move one place right; it is lit
-                // whenever its page is the one showing.
+                // The bar's position of the highlighted tab, read off [barPages].
+                // The Together slot is lit whenever its route is the one showing.
+                val togetherBarIndex = barPages.indexOf(TAB_TOGETHER)
                 val selectedBarIndex = when {
-                    !listenTogetherTab -> selectedTab
-                    route == AppRoute.ListenTogether -> TAB_LIBRARY
-                    selectedTab >= TAB_LIBRARY -> selectedTab + 1
-                    else -> selectedTab
+                    route == AppRoute.ListenTogether && togetherBarIndex >= 0 -> togetherBarIndex
+                    else -> barPages.indexOf(selectedTab).coerceAtLeast(0)
                 }
                 // Remember the last tab that was not Search. Read only off a
                 // tab, never off Search, so the morph always has a tab to fold to.
@@ -5081,7 +5226,8 @@ private fun ZenithApp(
                     if (selectedTab != TAB_SEARCH) lastBarTab = selectedBarIndex
                 }
                 val onTabSelected: (Int) -> Unit = tabSelected@{ barIndex ->
-                    if (listenTogetherTab && barIndex == TAB_LIBRARY) {
+                    val page = barPages.getOrElse(barIndex) { TAB_HOME }
+                    if (page == TAB_TOGETHER) {
                         if (route != AppRoute.ListenTogether) {
                             navigator.clear()
                             viewModel.closeMoodGenre()
@@ -5089,7 +5235,7 @@ private fun ZenithApp(
                         }
                         return@tabSelected
                     }
-                    val index = if (listenTogetherTab && barIndex > TAB_LIBRARY) barIndex - 1 else barIndex
+                    val index = page
                     // Liquid glass separate Search: entering the tab expands the Search
                     // circle into the field right away, still unfocused (categories stay).
                     // Otherwise, tapping Search while already on the categories opens the field.
@@ -5425,6 +5571,11 @@ private fun ZenithApp(
                     (browseActions != null && browseMenuOrigin == null && !browseRenameInSheet) ||
                     songInfoTarget != null ||
                     chartCountryMenuOpen ||
+                    songSortMenuOpen ||
+                    librarySortMenuOpen ||
+                    folderMenuOpen ||
+                    showAccountSelector ||
+                    addSongsPlaylist != null ||
                     searchSourceMenu != null
             // The still re-draws the page into its own layer, which also re-records
             // the Haze source the non-glass bars sample. With the bar on Haze, no
@@ -5433,8 +5584,12 @@ private fun ZenithApp(
             // Song Info sits in a window of its own and cannot reach Haze, so it
             // needs the still even when the nav bar is not glass.
             val infoStillUp = songInfoTarget != null && songInfoBackdrop === pageBackdrop
-            LaunchedEffect(pageMenuUp, infoStillUp, reduceDynamicBlur, navGlass) {
-                if (pageMenuUp && !reduceDynamicBlur && (navGlass || infoStillUp)) {
+            // Ganti tema dari dalam menu: still lama masih warna tema sebelumnya,
+            // jadi diambil ulang begitu halaman sudah digambar dengan tema baru.
+            val themeDark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
+            LaunchedEffect(pageMenuUp, infoStillUp, reduceDynamicBlur, navGlass, themeDark) {
+                if (pageMenuUp && !reduceDynamicBlur && isGlassSupported()) {
+                    if (pageBackdrop.hasStill) delay(80)
                     pageBackdrop.capture()
                 } else {
                     delay(SNAPSHOT_RELEASE_DELAY_MS)
@@ -5756,12 +5911,12 @@ private fun ZenithApp(
                 showSleepTimer = fromPlayer,
                 // Song Info: menu langsung menutup, popup-nya tampil sendiri.
                 onShowSongInfo = { info ->
-                    songInfoBackdrop = if ((menuFromPlayer || menuFromQueue) && playerRaised && songMenuOrigin == null) {
-                        if (playerLiveCanvas) livePlayerBackdrop else playerBackdrop
+                    if ((menuFromPlayer || menuFromQueue) && playerRaised && songMenuOrigin == null) {
+                        // Inside the player, so it can use the player's own glass.
+                        com.music.zenith.ui.player.PlayerSongInfoRequest.target.value = info
                     } else {
-                        pageBackdrop
+                        songInfoTarget = info
                     }
-                    songInfoTarget = info
                     songActions = null
                 },
                 // Offered for every playing track with a YouTube upload
@@ -5931,6 +6086,9 @@ private fun ZenithApp(
             val playerMenuUp = (songActions != null && songMenuOrigin == null && (menuFromPlayer || menuFromQueue)) ||
                 addSongsOpen || songInfoTarget != null || addonLeftOutOfDownload != null ||
                 artistPopup != null
+            androidx.compose.runtime.SideEffect {
+                com.music.zenith.ui.player.artistPopupOpen = artistPopup != null
+            }
             LaunchedEffect(playerMenuUp, reduceDynamicBlur) {
                 if (!playerMenuUp || reduceDynamicBlur) {
                     delay(SNAPSHOT_RELEASE_DELAY_MS)
@@ -6200,7 +6358,7 @@ private fun ZenithApp(
                 item = songActions?.takeIf { songMenuOrigin == null && !((menuFromPlayer || menuFromQueue) && playerRaised) },
                 anchor = songMenuAnchor,
                 onDismiss = { songActions = null },
-                backdrop = if (navGlass) pageBackdrop else null,
+                backdrop = pageBackdrop,
                 hazeState = hazeState,
             ) { song ->
                 songMenuBody(song)
@@ -6211,9 +6369,7 @@ private fun ZenithApp(
                 item = searchSourceMenu,
                 anchor = searchSourceMenu?.anchor,
                 onDismiss = { searchSourceMenu?.onDismiss?.invoke() },
-                // Without liquid glass the page's haze does the frosting, as in
-                // the other non-glass panels; a recorded still would draw nothing.
-                backdrop = if (navGlass) pageBackdrop else null,
+                backdrop = pageBackdrop,
                 hazeState = hazeState,
                 placement = IosMenuPlacement.AboveStart,
                 dimBackground = false,
@@ -6253,9 +6409,12 @@ private fun ZenithApp(
 
         // ---- Song Info ----
         songInfoTarget?.let { info ->
-            com.music.zenith.ui.components.SongInfoDialog(info, backdrop = songInfoBackdrop) {
-                songInfoTarget = null
-            }
+            com.music.zenith.ui.components.SongInfoPopup(
+                hazeState = hazeState,
+                song = info,
+                onDismiss = { songInfoTarget = null },
+                inPage = true,
+            )
         }
 
         // ---- Add to playlist / new playlist ----
@@ -6439,7 +6598,7 @@ private fun ZenithApp(
             filter = filter,
             onFilterChange = viewModel::onFilterChange,
             onLiveSearch = viewModel::searchQuiet,
-            backdrop = null,
+            backdrop = pageBackdrop,
             hazeState = hazeState,
             onAdd = { song ->
                 addSongsPlaylist?.let { pl ->
@@ -6564,7 +6723,15 @@ private fun ZenithApp(
                     },
                 ),
                 onCustomize = target.browseId
-                    ?.takeIf { remote && !target.fromCard && target.type == BrowseType.ALBUM }
+                    ?.takeIf { id ->
+                        !target.fromCard && when (target.type) {
+                            BrowseType.ALBUM -> remote
+                            BrowseType.PLAYLIST -> id != YtMusicRepository.LIKED_MUSIC &&
+                                !OfflinePlaylists.isLikedPage(id) &&
+                                (remote || id.startsWith("local:playlist:") || id.startsWith(OfflinePlaylists.PREFIX))
+                            else -> false
+                        }
+                    }
                     ?.let { id ->
                         {
                             browseActions = null
@@ -6822,7 +6989,7 @@ private fun ZenithApp(
                 item = browseActions?.takeIf { browseMenuOrigin == null && !browseRenameInSheet },
                 anchor = browseMenuAnchor,
                 onDismiss = { browseActions = null },
-                backdrop = if (navGlass) pageBackdrop else null,
+                backdrop = pageBackdrop,
                 hazeState = hazeState,
                 frostAlpha = 0.55f,
             ) { target ->
@@ -7002,7 +7169,7 @@ private fun ZenithApp(
             )
         }
 
-        PopMenuHost(songSortMenuOpen) {
+        PopMenuHost(songSortMenuOpen, pageBackdrop) {
             BackHandler { songSortMenuOpen = false }
             FrostedSortMenu(
                 hazeState = hazeState,
@@ -7032,7 +7199,7 @@ private fun ZenithApp(
             )
         }
 
-        PopMenuHost(librarySortMenuOpen) {
+        PopMenuHost(librarySortMenuOpen, pageBackdrop) {
             BackHandler { librarySortMenuOpen = false }
             FrostedMenuPanel(hazeState = hazeState, onDismiss = { librarySortMenuOpen = false }) {
                 LibrarySort.entries.forEach { option ->
@@ -7049,7 +7216,7 @@ private fun ZenithApp(
         }
 
         val menuFolder = detail?.browseId?.takeIf { it.isDeviceFolder() }
-        PopMenuHost(folderMenuOpen && menuFolder != null) {
+        PopMenuHost(folderMenuOpen && menuFolder != null, pageBackdrop) {
             if (menuFolder == null) return@PopMenuHost
             BackHandler { folderMenuOpen = false }
             val downloadsFolder = menuFolder == "local:downloads"
@@ -7083,6 +7250,7 @@ private fun ZenithApp(
                 activeAccountId = activeAccountId,
                 activeProfileId = activeProfileId,
                 hazeState = hazeState,
+                backdrop = pageBackdrop,
                 onSelect = { selected, profile -> viewModel.selectProfile(selected.accountId, profile.profileId) },
                 onAddAccount = {
                     showAccountSelector = false
@@ -7497,6 +7665,9 @@ private fun ZenithApp(
             )
         }
 
+        // Di jendela yang sama dengan halaman, supaya kaca popup memblur secara live.
+        ArtistInfoOverlay(hazeState = hazeState)
+
         addonLeftOutOfDownload?.let { (addon, why) ->
             // Dibuka dari player: kacanya harus melihat player, bukan halaman
             // utama di bawahnya yang tertutup player.
@@ -7680,6 +7851,9 @@ private fun FrostedFolderMenu(
 /** 0 to 1 as a menu pops in and back to 0 as it folds away; 1 where nothing animates it. */
 private val LocalMenuPop = androidx.compose.runtime.staticCompositionLocalOf<() -> Float> { { 1f } }
 
+/** Snapshot halaman untuk kaca refraksi menu frosted (urutan, library, folder); null = pakai haze. */
+private val LocalFrostedMenuBackdrop = androidx.compose.runtime.staticCompositionLocalOf<Backdrop?> { null }
+
 /**
  * Keeps a menu composed while it plays its way out. A bare `if (open) Menu()`
  * removes it the instant the flag drops, so there is never a frame left to
@@ -7688,7 +7862,7 @@ private val LocalMenuPop = androidx.compose.runtime.staticCompositionLocalOf<() 
  * time, so a frame of it is a redraw and not a recomposition.
  */
 @Composable
-private fun PopMenuHost(visible: Boolean, content: @Composable () -> Unit) {
+private fun PopMenuHost(visible: Boolean, backdrop: Backdrop? = null, content: @Composable () -> Unit) {
     val progress = remember { androidx.compose.animation.core.Animatable(0f) }
     var present by remember { mutableStateOf(visible) }
     LaunchedEffect(visible) {
@@ -7701,7 +7875,10 @@ private fun PopMenuHost(visible: Boolean, content: @Composable () -> Unit) {
         }
     }
     if (present) {
-        CompositionLocalProvider(LocalMenuPop provides { progress.value }) { content() }
+        CompositionLocalProvider(
+            LocalMenuPop provides { progress.value },
+            LocalFrostedMenuBackdrop provides backdrop,
+        ) { content() }
     }
 }
 
@@ -7785,6 +7962,7 @@ private fun FrostedMenuPanelBody(
                 .clip(shape)
                 .iosMenuPanel(
                     translucent = true,
+                    backdrop = LocalFrostedMenuBackdrop.current,
                     hazeState = hazeState,
                     frostAlpha = 0.55f,
                     neutralTint = true,
@@ -7939,5 +8117,9 @@ private const val SNAPSHOT_RELEASE_DELAY_MS = 400L
 
 private const val TAB_HOME = 0
 private const val TAB_EXPLORE = 1
-private const val TAB_LIBRARY = 2
-private const val TAB_SEARCH = 3
+private const val TAB_RADIO = 2
+private const val TAB_LIBRARY = 3
+private const val TAB_SEARCH = 4
+
+/** Bar-only slot for Listen Together: it opens a route, not a page. */
+private const val TAB_TOGETHER = -1

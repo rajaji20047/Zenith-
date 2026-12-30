@@ -71,7 +71,7 @@ class ZenithApplication : Application(), SingletonImageLoader.Factory, Configura
         // The player is drawn by the shared UI module; this is what it reads
         // underneath — settings, the Canvas decoder, outputs, the party.
         AndroidStreamHooks.installEarly()
-        PlayerPlatform.install(AndroidPlayerHost(com.music.zenith.applemusicblur.AppleBlurCore.bind(this)))
+        PlayerPlatform.install(AndroidPlayerHost(this))
         com.music.zenith.ui.AppUi.install(com.music.zenith.ui.AndroidAppUiHost)
         // The shared data layer (lyrics, the YouTube Music client) logs to
         // logcat on debug builds only, as the app's own DebugLog always has.
@@ -128,6 +128,7 @@ class ZenithApplication : Application(), SingletonImageLoader.Factory, Configura
         // PlaybackService shares this process, so seeding the cookie here means
         // stream resolution is authenticated from the first play onwards.
         authStore = AuthStore(this)
+        com.music.zenith.data.discord.SuperProperties.init(this)
         // Opened off the main thread, alongside everything below: none of these
         // reads a setting or the session, and between them they are the slowest
         // opens at startup — SourceRegistry's encrypted store most of all.
@@ -177,6 +178,8 @@ class ZenithApplication : Application(), SingletonImageLoader.Factory, Configura
         // thing left on the main thread at launch. Both caches only need the
         // settings read above, so they open beside the inits below and are
         // joined before onCreate returns.
+        com.music.zenith.data.OwnerMedia.token =
+            getSharedPreferences("owner_media", MODE_PRIVATE).getString("token", "").orEmpty()
         val cacheInit = thread(name = "startup-cache") {
             AudioCache.init(this)
             CanvasCache.init(this)
@@ -298,6 +301,7 @@ class ZenithApplication : Application(), SingletonImageLoader.Factory, Configura
                     response
                 }
             }
+            .addInterceptor(com.music.zenith.data.OwnerMedia)
             .build()
     }
 

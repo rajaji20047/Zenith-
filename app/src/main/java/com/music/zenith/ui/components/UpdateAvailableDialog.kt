@@ -42,7 +42,7 @@ import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.materials.ExperimentalHazeMaterialsApi
 /** UIAlertController's own metrics: fixed narrow width, 14pt corner, 44pt rows. */
 internal val ALERT_WIDTH = 270.dp
-internal val ALERT_CORNER = 14.dp
+internal val ALERT_CORNER = 28.dp
 internal val ACTION_HEIGHT = 44.dp
 
 /**
@@ -95,6 +95,7 @@ fun UpdateAvailableDialog(
     val state by AppUpdateChecker.download.collectAsStateWithLifecycle()
     val shape = RoundedCornerShape(ALERT_CORNER)
     val motion = rememberMacOSPopupState(onClosed = onDismiss)
+    val jelly = rememberJellyMenuTouch()
 
     Box(
         modifier = modifier
@@ -115,6 +116,9 @@ fun UpdateAvailableDialog(
             modifier = Modifier
                 .width(ALERT_WIDTH)
                 .macOSPopupMotion(motion)
+                .jellyPopIn(animateIn = false)
+                .iosMenuJelly(jelly, 0.5f, 0.5f)
+                .iosMenuTouchHost(jelly, Color.Transparent, swallowDrag = false)
                 .clip(shape)
                 .alertSurface(hazeState, frosted = true, shape = shape)
                 // Swallows the tap before it reaches the scrim behind, so

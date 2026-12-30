@@ -1,43 +1,9 @@
 const crypto = require("crypto");
-const { getMaintenance, setMaintenance, isTestUser, setTestUser } = require("./_maintenance");
+const { googleToken, getMaintenance, setMaintenance, isTestUser, setTestUser } = require("./_maintenance");
+const { notifyReviewed } = require("./_review");
 
 const PROJECT_ID = "zenith-canvas-17133";
 const FS = "https://firestore.googleapis.com/v1/projects/" + PROJECT_ID + "/databases/(default)/documents";
-const tokenCache = { value: "", exp: 0 };
-
-function b64u(obj) {
-  return Buffer.from(JSON.stringify(obj)).toString("base64url");
-}
-
-async function googleToken() {
-  const now = Math.floor(Date.now() / 1000);
-  if (tokenCache.value && tokenCache.exp - 60 > now) return tokenCache.value;
-  const sa = JSON.parse(process.env.FIREBASE_SERVICE_ACCOUNT);
-  const head = b64u({ alg: "RS256", typ: "JWT" });
-  const claim = b64u({
-    iss: sa.client_email,
-    scope: "https://www.googleapis.com/auth/datastore",
-    aud: "https://oauth2.googleapis.com/token",
-    iat: now,
-    exp: now + 3600
-  });
-  const sig = crypto.createSign("RSA-SHA256").update(head + "." + claim).sign(sa.private_key).toString("base64url");
-  const res = await fetch("https://oauth2.googleapis.com/token", {
-    method: "POST",
-    headers: { "Content-Type": "application/x-www-form-urlencoded" },
-    body: new URLSearchParams({
-      grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer",
-      assertion: head + "." + claim + "." + sig
-    }),
-    signal: AbortSignal.timeout(8000)
-  });
-  const json = await res.json();
-  if (!res.ok || !json.access_token) throw new Error("google token " + res.status);
-  tokenCache.value = json.access_token;
-  tokenCache.exp = now + (json.expires_in || 3600);
-  return tokenCache.value;
-}
-
 async function tg(method, body) {
   const res = await fetch("https://api.telegram.org/bot" + process.env.TELEGRAM_BOT_TOKEN + "/" + method, {
     method: "POST",
@@ -211,31 +177,42 @@ async function handle(cb) {
     await edit("Status: " + current, current === "approved" && coll === "artworks" ? bestKeyboard : []);
     return;
   }
-  const patch = await fetch(
-    FS + "/" + coll + "/" + id + "?updateMask.fieldPaths=status&updateMask.fieldPaths=reviewedBy&currentDocument.exists=true",
-    {
-      method: "PATCH",
-      headers,
-      body: JSON.stringify({
-        fields: {
-          status: { stringValue: approve ? "approved" : "rejected" },
-          reviewedBy: { stringValue: by.slice(0, 100) }
+  const root = "projects/" + PROJECT_ID + "/databases/(default)/documents/";
+  const commit = await fetch(FS + ":commit", {
+    method: "POST",
+    headers,
+    body: JSON.stringify({
+      writes: [
+        {
+          update: {
+            name: root + coll + "/" + id,
+            fields: {
+              status: { stringValue: approve ? "approved" : "rejected" },
+              reviewedBy: { stringValue: by.slice(0, 100) }
+            }
+          },
+          updateMask: { fieldPaths: ["status", "reviewedBy"] },
+          currentDocument: { updateTime: doc.updateTime }
+        },
+        {
+          update: { name: root + "meta/" + coll, fields: { v: { stringValue: String(Date.now()) } } },
+          updateMask: { fieldPaths: ["v"] }
         }
-      }),
-      signal: AbortSignal.timeout(8000)
+      ]
+    }),
+    signal: AbortSignal.timeout(8000)
+  });
+  if (!commit.ok) {
+    const detail = await commit.text();
+    if (detail.includes("FAILED_PRECONDITION")) {
+      await answer("Already processed by someone else.");
+      return;
     }
-  );
-  if (!patch.ok) throw new Error("firestore patch " + patch.status);
-  if (coll === "artworks") {
-    await fetch(FS + "/meta/artworks?updateMask.fieldPaths=v", {
-      method: "PATCH",
-      headers,
-      body: JSON.stringify({ fields: { v: { stringValue: String(Date.now()) } } }),
-      signal: AbortSignal.timeout(8000)
-    }).catch(() => {});
+    throw new Error("firestore commit " + commit.status);
   }
   await answer(approve ? "Canvas approved." : "Canvas rejected.");
   await edit((approve ? "\u2705 Approved by " : "\u274C Rejected by ") + by, approve && coll === "artworks" ? bestKeyboard : []);
+  await notifyReviewed(id, coll, doc.fields || {}, approve, "");
 }
 
 function dayKey(offsetDays) {
@@ -399,7 +376,8 @@ function maintenancePanel(state) {
   const text = (state.on
     ? "\uD83D\uDEE0 Zenith Canvas server: STOPPED\nVisitors only see the maintenance page. Admins can still use the website."
     : "\uD83D\uDEE0 Zenith Canvas server: RUNNING\nVisitors can use the website normally.") +
-    (state.by ? "\n\nLast change: " + state.by : "");
+    (state.by ? "\n\nLast change: " + state.by : "") +
+    (state.bucketOk === false ? "\n\n\u26A0\uFE0F Storage bucket visibility failed to update." : "");
   const button = state.on
     ? { text: "\u2705 Start server", callback_data: "mt:off" }
     : { text: "\u26D4 Stop server", callback_data: "mt:on" };
@@ -595,8 +573,9 @@ async function handleMenu(cb) {
   try {
     if (action === "srv") {
       const now = await getMaintenance(true);
-      await setMaintenance(!now.on, "", displayName(cb.from));
-      note = now.on ? "Server started." : "Server stopped.";
+      const result = await setMaintenance(!now.on, "", displayName(cb.from));
+      note = (now.on ? "Server started." : "Server stopped.") +
+        (result.bucketOk ? "" : " Bucket update failed.");
     } else if (action === "push") {
       const now = await getPushNotify();
       await setPushNotify(!now);
@@ -631,7 +610,7 @@ async function handleMaintenance(cb) {
   }
   const on = m[1] === "on";
   const state = await setMaintenance(on, "", displayName(cb.from));
-  await answer(on ? "Server stopped." : "Server started.");
+  await answer((on ? "Server stopped." : "Server started.") + (state.bucketOk ? "" : " Bucket update failed."));
   await tg("editMessageText", Object.assign({ chat_id: msg.chat.id, message_id: msg.message_id }, maintenancePanel(state)));
 }
 
@@ -658,7 +637,9 @@ module.exports = async (req, res) => {
       await handleTestUserCommand(message);
       await handlePushNotifyCommand(message);
       await handleMenuCommand(message);
-    } catch (error) {}
+    } catch (error) {
+      console.error("webhook message", error);
+    }
   }
   const cb = req.body && typeof req.body === "object" ? req.body.callback_query : null;
   if (cb) {
@@ -670,6 +651,7 @@ module.exports = async (req, res) => {
       else if (/^mn:/.test(data)) await handleMenu(cb);
       else await handle(cb);
     } catch (error) {
+      console.error("webhook callback", error);
       try {
         await tg("answerCallbackQuery", { callback_query_id: cb.id, text: "A server error occurred." });
       } catch (e) {}

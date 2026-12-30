@@ -24,6 +24,16 @@ import com.music.zenith.ui.components.GLASS_JELLY_PRESS_WIDE
 import com.music.zenith.ui.components.PageChromeAccent
 import com.music.zenith.ui.theme.legibleOn
 import com.music.zenith.ui.components.PageChromeTint
+import com.music.zenith.ui.components.GlassAlertDialog
+import com.music.zenith.ui.components.AlertAction
+import com.music.zenith.ui.components.AlertRule
+import com.music.zenith.ui.components.rememberMacOSPopupState
+import com.music.zenith.data.stats.ArtistFacts
+import androidx.compose.ui.draw.blur
+import androidx.compose.ui.layout.layout
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import com.music.zenith.ui.components.glassJelly
 import com.music.zenith.ui.components.liquidGlassRim
 import com.music.zenith.ui.components.LocalLiquidGlassEnabled
@@ -233,6 +243,7 @@ import com.music.zenith.ui.icons.ZenithIcons
 import com.music.zenith.ui.player.CanvasArtworkPlayer
 import com.music.zenith.ui.player.appleFlowAvailable
 import com.music.zenith.ui.player.heroScrollBlurPx
+import com.music.zenith.ui.player.heroProgressiveBlurEffect
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.ImageBitmap
@@ -546,7 +557,7 @@ fun DetailScreen(
     val likedTint = if (isLikedPage) rememberMostPlayedTint(likedCovers, LIKED_COLORS) else null
     // The album logo loads further down, so its colour is handed back up here.
     var albumPageColor by remember(page.browseId) { mutableStateOf<Int?>(null) }
-    val albumCustom = if (page.type == BrowseType.ALBUM && !page.browseId.startsWith("local:")) {
+    val albumCustom = if (page.canCustomize()) {
         AlbumCustomizer.effective(LocalContext.current, page.browseId)
     } else {
         null
@@ -569,13 +580,11 @@ fun DetailScreen(
             ?: likedTint?.let { com.music.zenith.ui.theme.ArtworkKeyColors(background = it[1], accent = it[2]) },
     )
     // Fade atas/bawah di level app memakai warna yang sama dengan halaman ini.
-    if (isLikedPage) {
-        SideEffect { PageChromeTint.set(page.browseId, palette.background) }
-    }
-    // Halaman mix berwarna wash penuh, jadi fade di tepi layar mengikutinya.
-    if (page.isMixHero()) {
-        SideEffect { PageChromeTint.set(page.browseId, palette.wash) }
-    }
+    // Halaman artis ikut, supaya fade-nya gelap saat halaman artis dipaksa gelap.
+    // Setiap halaman detail melaporkan warnanya sendiri. Album dan mix berwarna
+    // wash penuh; lainnya memakai background.
+    val chromeTint = if (page.isAlbumHero() || page.isMixHero()) palette.wash else palette.background
+    SideEffect { PageChromeTint.set(page.browseId, chromeTint) }
     // Apple tidak punya art untuk artis ini: foto header YouTube dan warna halaman
     // dititipkan ke Song Info supaya salinannya bisa dipakai preview web.
     val ytPhoto = page.thumbnailUrl
@@ -626,9 +635,11 @@ fun DetailScreen(
             chromeAccentColor?.legibleOn(palette.wash, pageDark)
         }
         SideEffect {
-            if (page.type != BrowseType.ALBUM) PageChromeAccent.set(page.browseId, legibleChromeAccent)
+            if (page.type != BrowseType.ALBUM && !page.canCustomize()) {
+                PageChromeAccent.set(page.browseId, legibleChromeAccent)
+            }
         }
-        if (page.type == BrowseType.ALBUM) AlbumCustomizerHost(page.browseId, page.title)
+        if (page.canCustomize()) AlbumCustomizerHost(page.browseId, page.title)
 
         // Narrowing the running order in place — the release equivalent of the
     // filter box on the Local Music tab, and the one thing a long track list
@@ -669,6 +680,12 @@ fun DetailScreen(
         emptyList()
     }
     BackHandler(enabled = folderState?.selecting == true) { folderState?.clear() }
+
+    // Popup "Tentang artis", dibuka dari tombol i di baris aksi.
+    // Popup digambar oleh [ArtistInfoOverlay]; tutup bila halaman ini ditinggalkan.
+    androidx.compose.runtime.DisposableEffect(page.browseId) {
+        onDispose { artistInfoRequest = null }
+    }
 
     // What marks a row as already downloaded, tinted from the sleeve like the
     // rest of the page. Null on any page that is itself a reading of this
@@ -731,7 +748,7 @@ fun DetailScreen(
     SideEffect { albumPageColor = albumLogo?.pageColor }
     // Halaman album: back, tab aktif, dan mini player ikut warna ikon custom edit,
     // atau warna logo dari API (manual di web, atau dibaca dari logo), seperti halaman artis.
-    val albumChromeAccent = if (page.type == BrowseType.ALBUM) {
+    val albumChromeAccent = if (page.type == BrowseType.ALBUM || page.canCustomize()) {
         (albumCustom?.iconColor?.let { Color(it) }
             ?: albumLogo.takeIf { albumCustom?.logo == null }
                 ?.let { logoInkOf(it) })
@@ -740,7 +757,9 @@ fun DetailScreen(
         null
     }
     SideEffect {
-        if (page.type == BrowseType.ALBUM) PageChromeAccent.set(page.browseId, albumChromeAccent)
+        if (page.type == BrowseType.ALBUM || page.canCustomize()) {
+            PageChromeAccent.set(page.browseId, albumChromeAccent)
+        }
     }
     LaunchedEffect(page.browseId, page.title, credit, songsLoading, albumLogoBase) {
         if (!isCatalogAlbumPage || songsLoading || credit.isBlank()) return@LaunchedEffect
@@ -913,7 +932,18 @@ fun DetailScreen(
                     Column(arriveFade()) {
                     ActionRow(
                         onPlay = { onPlay(songs) },
-                        onShuffle = { onShuffle(songs) },
+                        onInfo = {
+                            artistInfoRequest = ArtistInfoRequest(
+                                page = page,
+                                palette = palette,
+                                photoUrl = page.thumbnailUrl ?: appleArt?.heroUrl,
+                                signature = when {
+                                    signature?.framed == true -> signature?.companion
+                                    appleArt?.logoUrl != null -> signature
+                                    else -> null
+                                },
+                            )
+                        },
                         subscription = page.subscription?.takeIf { onToggleSubscription != null },
                         onToggleSubscription = onToggleSubscription,
                         bottomSpace = 22.dp,
@@ -1265,7 +1295,6 @@ fun DetailScreen(
                     }
                 }
             }
-            if (isArtist) aboutItem()
         }
 
                 if (folder != null && folderState != null && folderState.selecting) {
@@ -1351,6 +1380,11 @@ private fun ReleaseHeader(
     // Liked Music dan Most Played tidak memakai sleeve berbingkai: seninya full-bleed.
     val albumHero = page.isAlbumHero()
     val mixHero = page.isMixHero()
+    // A video the listener uploaded replaces the provider's clip on the album header,
+    // and follows the same animated canvas on/off setting.
+    val canvasOn by AppSettings.animatedCanvas.collectAsStateWithLifecycle()
+    val heroVideo = AlbumCustomizer.effective(LocalContext.current, page.browseId)
+        ?.takeIf { canvasOn && page.canCustomize() && it.video != null }
     val fullBleed = page.isLikedMusic() || page.covers.isNotEmpty() || page.isFolderCover() || albumHero || mixHero
     // Every row on a release carries the same credit — see [pageCredit] — so
     // the first one speaks for the whole page, the same source the rows'
@@ -1389,7 +1423,10 @@ private fun ReleaseHeader(
                 // palette.background di dalam AlbumHero; diganti wash di sini
                 // supaya ketiganya sama dengan warna halaman di atas.
                 palette = palette.copy(background = palette.wash),
-                canvas = canvas,
+                canvas = heroVideo?.video?.let { v -> CanvasArtwork(url = "file://$v") } ?: canvas,
+                canvasScale = heroVideo?.videoScale ?: 1f,
+                canvasX = heroVideo?.videoX ?: 0f,
+                canvasY = heroVideo?.videoY ?: 0f,
                 height = heroHeight * ALBUM_HERO_HEIGHT_SCALE,
                 scrolled = scrolled,
                 modifier = Modifier.zoomOnPull(pull),
@@ -1522,7 +1559,7 @@ private fun ReleaseHeader(
         var logoColor by remember(albumLogo?.imageUrl, albumLogo?.accent) {
             mutableStateOf(albumLogo?.let { logoInkOf(it) })
         }
-        val custom = if (isCatalogAlbum) AlbumCustomizer.effective(LocalContext.current, page.browseId) else null
+        val custom = if (page.canCustomize()) AlbumCustomizer.effective(LocalContext.current, page.browseId) else null
         // White until the logo's colour is read, and wherever there is no logo.
         val pageDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
         val playColor by animateColorAsState(
@@ -1547,7 +1584,7 @@ private fun ReleaseHeader(
         val sideTint = playColor.takeIf { custom?.iconColor != null || (logoColor != null && titleLogo != null) }
         val logoHandle = rememberLogoPickerHandle(
             browseId = page.browseId,
-            enabled = isCatalogAlbum,
+            enabled = page.canCustomize(),
             title = page.title,
             originalFramed = titleLogo != null && (titleLogo.format == "gif" || titleLogo.framed),
         ) {
@@ -1587,7 +1624,7 @@ private fun ReleaseHeader(
                 )
             }
         } else Box(
-            modifier = logoHandle.anchor.then(logoHandle.press),
+            modifier = logoHandle.anchor.then(logoHandle.press).logoParallax(custom),
             contentAlignment = Alignment.Center,
         ) {
             if (titleLogo != null) {
@@ -2230,44 +2267,9 @@ private fun gifVisibleRows(bitmap: androidx.compose.ui.graphics.ImageBitmap): Pa
     return if (bottom - top < 0.15f) null else top to bottom
 }
 
-/** Title logo colours already read, so a revisited album starts tinted. */
-private val LogoColors = androidx.compose.runtime.mutableStateMapOf<String, Color>()
-
-/** The manual accent set on the web when present, else the colour read from the logo. */
+/** Only a colour picked by hand (on the web) tints the page; nothing is read from the logo. */
 private fun logoInkOf(logo: AlbumLogo): Color? =
-    logo.accent?.let { Color(it) } ?: LogoColors[logo.imageUrl]
-
-/**
- * The dominant ink of a logo, favouring saturated colours over its white or
- * black trim. Null when that ink is too dark to fill a button on a dark page.
- */
-private fun logoColorOf(bitmap: androidx.compose.ui.graphics.ImageBitmap): Color? {
-    val pixels = bitmap.toPixelMap()
-    val step = (maxOf(pixels.width, pixels.height) / 160).coerceAtLeast(1)
-    val buckets = HashMap<Int, MutableList<Color>>()
-    for (y in 0 until pixels.height step step) {
-        for (x in 0 until pixels.width step step) {
-            val color = pixels[x, y]
-            if (color.alpha < 0.9f) continue
-            val key = ((color.red * 15).toInt() shl 8) or
-                ((color.green * 15).toInt() shl 4) or
-                (color.blue * 15).toInt()
-            buckets.getOrPut(key) { mutableListOf() }.add(color)
-        }
-    }
-    val best = buckets.values.maxByOrNull { colors ->
-        val first = colors.first()
-        val chroma = maxOf(first.red, first.green, first.blue) -
-            minOf(first.red, first.green, first.blue)
-        colors.size * (0.25f + chroma)
-    } ?: return null
-    val ink = Color(
-        red = best.map { it.red }.average().toFloat(),
-        green = best.map { it.green }.average().toFloat(),
-        blue = best.map { it.blue }.average().toFloat(),
-    )
-    return ink.takeIf { it.luminance() >= 0.08f }
-}
+    logo.accent?.let { Color(it) }
 
 /**
  * An album's title logo in place of its name. Vectors are tinted with the
@@ -2335,13 +2337,7 @@ private fun AlbumTitleLogo(
             onColor(Color(logo.accent))
             return@LaunchedEffect
         }
-        // A vector is drawn in the page's text colour, so it has none of its own.
-        if (isSvg) return@LaunchedEffect
-        val color = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
-            logoColorOf(image.toImageBitmap())
-        }
-        if (color != null) LogoColors[logo.imageUrl] = color
-        onColor(color)
+
     }
     AsyncImage(
         model = request,
@@ -2412,8 +2408,28 @@ private fun PageBackground(
     val reduceDynamicBlur by AppSettings.reduceDynamicBlur.collectAsStateWithLifecycle()
     // Not under a canvas: a still blurred over the foot of a moving clip would
     // freeze the bottom of the video into the wrong picture.
-    val softenFoot = canvas == null && !reduceDynamicBlur &&
+    // Blur bertahap (Android 13+, modul privat) berlaku untuk foto maupun klip.
+    val progressive = !reduceDynamicBlur && remember { appleFlowAvailable() } &&
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+    val tail = if (progressive) HERO_BLUR_TAIL else 0.dp
+    val softenFoot = !progressive && canvas == null && !reduceDynamicBlur &&
         Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+    val progressiveModifier = if (progressive) {
+        Modifier
+            .graphicsLayer {
+                compositingStrategy = CompositingStrategy.Offscreen
+                clip = true
+                renderEffect = heroProgressiveBlurEffect(
+                    size.width,
+                    size.height,
+                    size.height - tail.toPx(),
+                    this,
+                )
+            }
+            .drawBehind { drawRect(palette.wash) }
+    } else {
+        Modifier
+    }
     val art = heroUrl ?: page.thumbnailUrl.artworkAt(HEADER_ART_PX)
     // Rockly Flow: foto naik lebih lambat dari list, lalu terpotong kaki hero (warna halaman).
     val flowParallax by AppSettings.appleMusicBlur.collectAsStateWithLifecycle()
@@ -2446,6 +2462,8 @@ private fun PageBackground(
                 .offset { IntOffset(0, listState.headerTop(artHeight.toPx()).roundToInt()) }
                 // After the offset, so the flight lands on where the photo really is.
                 .coverFlightTarget(page.browseId, 0.dp, palette.wash)
+                // Setelah target flight, supaya ukurannya tetap setinggi foto.
+                .heroTail(tail)
                 // Rockly Flow: foto/klip makin blur seiring halaman di-scroll.
                 .rocklyScrollBlur { listState.headerScrolledPx() }
                 // Tepi foto di posisi piksel pecahan menyisakan satu baris setengah
@@ -2462,7 +2480,8 @@ private fun PageBackground(
         ) {
           // Foto + klip digeser turun di dalam bingkai (selalu dipotong di kaki bingkai),
           // jadi di layar ia naik hanya ~50% kecepatan scroll, lalu tertutup halaman.
-          Box(Modifier.matchParentSize().clipToBounds()) {
+          Box(Modifier.matchParentSize().then(progressiveModifier)) {
+          Box(Modifier.matchParentSize().padding(bottom = tail).clipToBounds()) {
            Box(
             Modifier
                 .matchParentSize()
@@ -2551,6 +2570,7 @@ private fun PageBackground(
 
            }
           }
+          }
 
             // Ends on the page colour at full strength, so there is no edge
             // left where the artwork stops. Eased rather than run straight: a
@@ -2559,7 +2579,13 @@ private fun PageBackground(
             Box(
                 Modifier
                     .matchParentSize()
-                    .background(easedFade(from = 0.28f, to = 0.99f, color = palette.wash)),
+                    .background(
+                        easedFade(
+                            from = if (progressive) artHeight * 0.65f / (artHeight + tail) else 0.28f,
+                            to = 0.99f,
+                            color = palette.wash,
+                        ),
+                    ),
             )
         }
     }
@@ -2627,6 +2653,43 @@ private fun Modifier.rocklyHeroScroll(scrolled: () -> Float): Modifier {
     return moved.rocklyScrollBlur(scrolled)
 }
 
+/** Blur bertahap tersedia: Android 13+, modul privat ada, Reduce dynamic blur mati. */
+@Composable
+private fun rememberHeroProgressive(): Boolean {
+    val reduceBlur by AppSettings.reduceDynamicBlur.collectAsStateWithLifecycle()
+    val module = remember { appleFlowAvailable() }
+    return !reduceBlur && module && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+}
+
+/** Blur bertahap untuk seni hero tanpa ekor (album, playlist, folder, mix, Liked). */
+private fun Modifier.heroProgressive(enabled: Boolean, base: Color): Modifier =
+    if (!enabled) {
+        this
+    } else {
+        graphicsLayer {
+            compositingStrategy = CompositingStrategy.Offscreen
+            clip = true
+            renderEffect = heroProgressiveBlurEffect(size.width, size.height, size.height, this)
+        }.drawBehind { drawRect(base) }
+    }
+
+/** Panjang ekor blur di bawah foto hero artis. */
+private val HERO_BLUR_TAIL = 120.dp
+
+/** Menggambar [tail] lebih tinggi tanpa mengubah ukuran yang dilaporkan ke layout. */
+private fun Modifier.heroTail(tail: Dp): Modifier =
+    if (tail <= 0.dp) {
+        this
+    } else {
+        layout { measurable, constraints ->
+            val height = constraints.maxHeight + tail.roundToPx()
+            val placeable = measurable.measure(
+                constraints.copy(minHeight = height, maxHeight = height),
+            )
+            layout(placeable.width, constraints.maxHeight) { placeable.place(0, 0) }
+        }
+    }
+
 /** Where the blurred copy starts to show and where it has fully taken over. */
 private val SOFT_FOOT_MASK = easedFade(from = 0.38f, to = 0.92f, color = Color.Black)
 
@@ -2688,7 +2751,7 @@ private fun SwapArt(url: String?, modifier: Modifier = Modifier) {
 }
 
 /**
- * Shuffle • Play • Star — the artist page's action row, as Apple Music lays
+ * Info • Play • Star — the artist page's action row, as Apple Music lays
  * it out: a large Play circle with a small glass circle either side.
  *
  * The star is the page's existing subscribe toggle. Where the page offers none
@@ -2697,7 +2760,7 @@ private fun SwapArt(url: String?, modifier: Modifier = Modifier) {
 @Composable
 private fun ActionRow(
     onPlay: () -> Unit,
-    onShuffle: () -> Unit,
+    onInfo: () -> Unit,
     bottomSpace: Dp = 22.dp,
     /** The artist header's subscribe state, or null where it isn't offered. */
     subscription: SubscriptionState? = null,
@@ -2714,11 +2777,11 @@ private fun ActionRow(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         CircleIconButton(
-            icon = ZenithIcons.Shuffle,
-            contentDescription = stringResource(R.string.shuffle),
-            onClick = onShuffle,
-            haptic = Haptic.Resume,
+            icon = ArtistInfoIcon,
+            contentDescription = stringResource(R.string.about_artist),
+            onClick = onInfo,
             size = ARTIST_SIDE_BUTTON,
+            iconScale = ARTIST_SIDE_ICON_SCALE,
             tint = playColor,
         )
 
@@ -2731,7 +2794,7 @@ private fun ActionRow(
 
         if (subscription != null) {
             CircleIconButton(
-                icon = if (subscription.subscribed) Icons.Rounded.Star else Icons.Rounded.StarBorder,
+                icon = if (subscription.subscribed) ArtistStarFilledIcon else ArtistStarIcon,
                 contentDescription = stringResource(
                     if (subscription.subscribed) R.string.unsubscribe else R.string.subscribe,
                 ),
@@ -2739,22 +2802,321 @@ private fun ActionRow(
                 haptic = if (subscription.subscribed) Haptic.ToggleOff else Haptic.ToggleOn,
                 active = subscription.subscribed,
                 size = ARTIST_SIDE_BUTTON,
-                iconScale = 0.64f,
+                iconScale = ARTIST_SIDE_ICON_SCALE,
                 tint = playColor,
             )
         } else {
             CircleIconButton(
-                icon = Icons.Rounded.StarBorder,
+                icon = ArtistStarIcon,
                 contentDescription = stringResource(R.string.subscribe),
                 onClick = {},
                 size = ARTIST_SIDE_BUTTON,
                 enabled = false,
-                iconScale = 0.64f,
+                iconScale = ARTIST_SIDE_ICON_SCALE,
                 tint = playColor,
             )
         }
     }
     Spacer(Modifier.height(bottomSpace))
+}
+
+/** Huruf "i" polos berkait, seperti tombol info di halaman artis Apple Music. */
+private val ArtistInfoIcon: ImageVector by lazy {
+    ImageVector.Builder(
+        name = "ArtistInfo",
+        defaultWidth = 24.dp,
+        defaultHeight = 24.dp,
+        viewportWidth = 24f,
+        viewportHeight = 24f,
+    ).addPath(
+        pathData = androidx.compose.ui.graphics.vector.addPathNodes(
+            "M12,3.6a1.5,1.5 0 1,1 0,3a1.5,1.5 0 1,1 0,-3Z " +
+                "M9,9.4H12.9V18.8H15.6V20.5H8.6V18.8H11.1V11.1H9Z",
+        ),
+        fill = androidx.compose.ui.graphics.SolidColor(Color.Black),
+    ).build()
+}
+
+/** Ukuran glyph tombol samping artis, dibuat kecil dan ringan ala Apple Music. */
+private const val ARTIST_SIDE_ICON_SCALE = 0.48f
+
+private val ArtistStarIcon: ImageVector by lazy { artistStar(filled = false) }
+
+private val ArtistStarFilledIcon: ImageVector by lazy { artistStar(filled = true) }
+
+/** Bintang bergaris tipis; [filled] untuk artis yang sudah di-subscribe. */
+private fun artistStar(filled: Boolean): ImageVector =
+    ImageVector.Builder(
+        name = "ArtistStar",
+        defaultWidth = 24.dp,
+        defaultHeight = 24.dp,
+        viewportWidth = 24f,
+        viewportHeight = 24f,
+    ).addPath(
+        pathData = androidx.compose.ui.graphics.vector.addPathNodes(
+            "M12,3.3L14.35,9.26L20.75,9.66L15.8,13.74L17.41,19.94" +
+                "L12,16.5L6.59,19.94L8.2,13.74L3.25,9.66L9.65,9.26Z",
+        ),
+        fill = if (filled) androidx.compose.ui.graphics.SolidColor(Color.Black) else null,
+        stroke = androidx.compose.ui.graphics.SolidColor(Color.Black),
+        strokeLineWidth = 1.4f,
+        strokeLineJoin = androidx.compose.ui.graphics.StrokeJoin.Round,
+    ).build()
+
+/** Isi popup artis yang diminta halaman, dipotret saat tombol i ditekan. */
+private data class ArtistInfoRequest(
+    val page: DetailPage,
+    val palette: ArtworkPalette,
+    val photoUrl: String?,
+    val signature: ArtistSignature?,
+)
+
+private var artistInfoRequest by mutableStateOf<ArtistInfoRequest?>(null)
+
+/** Dipasang di luar sumber haze, sejajar dengan alert lain di aplikasi. */
+@Composable
+internal fun ArtistInfoOverlay(hazeState: dev.chrisbanes.haze.HazeState) {
+    val request = artistInfoRequest ?: return
+    com.music.zenith.ui.theme.ArtistPageTheme(isArtist = true) {
+        androidx.compose.runtime.key(request.page.browseId) {
+            ArtistInfoPopup(
+                hazeState = hazeState,
+                page = request.page,
+                palette = request.palette,
+                photoUrl = request.photoUrl,
+                signature = request.signature,
+                onDismiss = { artistInfoRequest = null },
+            )
+        }
+    }
+}
+
+/** Kartu kaca jelly ala macOS: foto, genre, statistik, bio ringkas, dan signature artis. */
+@Composable
+private fun ArtistInfoPopup(
+    hazeState: dev.chrisbanes.haze.HazeState,
+    page: DetailPage,
+    palette: ArtworkPalette,
+    photoUrl: String?,
+    signature: ArtistSignature?,
+    onDismiss: () -> Unit,
+) {
+    val motion = rememberMacOSPopupState(onClosed = onDismiss)
+    // Genre dicari di belakang layar; revision naik saat jawabannya datang.
+    LaunchedEffect(page.title) { ArtistFacts.noticed(page.title) }
+    val factsRevision by ArtistFacts.revision.collectAsStateWithLifecycle()
+    val genres = remember(page.title, factsRevision) { ArtistFacts.genresFor(page.title).take(3) }
+    com.music.zenith.ui.components.AlertScaffold(
+        hazeState = hazeState,
+        onDismiss = onDismiss,
+        motion = motion,
+        width = 320.dp,
+    ) {
+        val onSurface = MaterialTheme.colorScheme.onSurface
+        val description = page.description?.takeIf { it.isNotBlank() }
+        var expanded by remember { mutableStateOf(false) }
+        var clipped by remember { mutableStateOf(false) }
+        val scroll = rememberScrollState()
+
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .heightIn(max = 540.dp)
+                // Tepi bawah memudar selama masih ada isi di bawahnya.
+                .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+                .drawWithContent {
+                    drawContent()
+                    if (scroll.canScrollForward) {
+                        drawRect(
+                            brush = Brush.verticalGradient(
+                                listOf(Color.Black, Color.Transparent),
+                                startY = size.height - 40.dp.toPx(),
+                                endY = size.height,
+                            ),
+                            blendMode = BlendMode.DstIn,
+                        )
+                    }
+                }
+                // Tanpa overscroll: isi dan latarnya tidak ikut tertarik ke bawah.
+                .verticalScroll(scroll, overscrollEffect = null)
+                .padding(vertical = 20.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            if (photoUrl != null) {
+                // Latar warna dari foto: diambil kecil lalu diblur, memudar ke kaca.
+                // Tingginya dilaporkan nol supaya isi lain digambar di atasnya.
+                AsyncImage(
+                    model = photoUrl.artworkAt(48),
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .layout { measurable, constraints ->
+                            val placeable = measurable.measure(constraints)
+                            layout(placeable.width, 0) { placeable.place(0, -20.dp.roundToPx()) }
+                        }
+                        .height(250.dp)
+                        .graphicsLayer {
+                            alpha = 0.55f
+                            compositingStrategy = CompositingStrategy.Offscreen
+                        }
+                        .drawWithContent {
+                            drawContent()
+                            drawRect(
+                                brush = Brush.verticalGradient(listOf(Color.Black, Color.Transparent)),
+                                blendMode = BlendMode.DstIn,
+                            )
+                        }
+                        .blur(32.dp),
+                )
+                AsyncImage(
+                    model = photoUrl.artworkAt(HEADER_ART_PX),
+                    contentDescription = page.title,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .popupRise(0, fromScale = 0.8f)
+                        .size(112.dp)
+                        .clip(CircleShape)
+                        .background(onSurface.copy(alpha = 0.08f)),
+                )
+                Spacer(Modifier.height(6.dp))
+            }
+            Text(
+                text = page.title,
+                style = MaterialTheme.typography.bodyLarge.copy(fontSize = 22.sp, fontWeight = FontWeight.Bold),
+                color = onSurface,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.popupRise(1).padding(horizontal = 16.dp),
+            )
+            if (genres.isNotEmpty()) {
+                Text(
+                    text = genres.joinToString(" · "),
+                    style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.sp),
+                    color = onSurface.copy(alpha = 0.6f),
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.popupRise(2).padding(start = 16.dp, end = 16.dp, top = 4.dp),
+                )
+            }
+            val listeners = page.monthlyListenerCount
+            val subscribers = page.subscriberCountText
+            if (listeners != null || subscribers != null) {
+                // Baris daftar ala Apple Music: label di kiri, angka di kanan.
+                Column(Modifier.popupRise(3).fillMaxWidth().padding(start = 16.dp, top = 16.dp)) {
+                    AlertRule()
+                    listeners?.let {
+                        ArtistStatLine(stringResource(R.string.artist_stat_listeners), it.substringBefore(' '))
+                        AlertRule()
+                    }
+                    subscribers?.let {
+                        ArtistStatLine(stringResource(R.string.artist_stat_subscribers), it.substringBefore(' '))
+                        AlertRule()
+                    }
+                }
+            }
+            if (description != null) {
+                Text(
+                    text = stringResource(R.string.about_artist),
+                    style = MaterialTheme.typography.titleMedium,
+                    color = onSurface,
+                    modifier = Modifier.popupRise(4).fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 6.dp),
+                )
+                Text(
+                    text = linkedText(description, onSurface),
+                    style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp, lineHeight = 20.sp),
+                    color = onSurface.copy(alpha = 0.78f),
+                    maxLines = if (expanded) Int.MAX_VALUE else 4,
+                    overflow = TextOverflow.Ellipsis,
+                    onTextLayout = { result -> if (!expanded) clipped = result.hasVisualOverflow },
+                    modifier = Modifier
+                        .popupRise(5)
+                        .fillMaxWidth()
+                        .animateContentSize()
+                        .padding(horizontal = 16.dp),
+                )
+                if (clipped || expanded) {
+                    Text(
+                        text = stringResource(if (expanded) R.string.less else R.string.more),
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = onSurface,
+                        modifier = Modifier
+                            .popupRise(5)
+                            .fillMaxWidth()
+                            .clickable { expanded = !expanded }
+                            .padding(horizontal = 16.dp, vertical = 8.dp),
+                    )
+                }
+            }
+            signature?.let {
+                AboutSignature(
+                    signature = it,
+                    name = page.title,
+                    palette = palette.copy(onBackground = onSurface),
+                    horizontalPadding = 16.dp,
+                )
+            }
+        }
+        AlertRule()
+        AlertAction(label = stringResource(R.string.done), emphasised = true, onClick = motion::requestClose)
+    }
+}
+
+/** Muncul berurutan: memudar masuk sambil naik, [index] menentukan gilirannya. */
+@Composable
+private fun Modifier.popupRise(index: Int, fromScale: Float = 1f): Modifier {
+    val reduce by AppSettings.reduceAnimation.collectAsStateWithLifecycle()
+    val progress = remember { androidx.compose.animation.core.Animatable(if (reduce) 1f else 0f) }
+    LaunchedEffect(Unit) {
+        delay(120L + index * 70L)
+        progress.animateTo(1f, tween(360))
+    }
+    return graphicsLayer {
+        alpha = progress.value
+        translationY = (1f - progress.value) * 16.dp.toPx()
+        val scale = fromScale + (1f - fromScale) * progress.value
+        scaleX = scale
+        scaleY = scale
+    }
+}
+
+private val STAT_NUMBER = Regex("""^(\d+(?:\.(\d+))?)(\D*)$""")
+
+/** "139M" menghitung naik dari 0; format yang tidak dikenali ditampilkan apa adanya. */
+@Composable
+private fun countUp(value: String): String {
+    val reduce by AppSettings.reduceAnimation.collectAsStateWithLifecycle()
+    val match = remember(value) { STAT_NUMBER.find(value) } ?: return value
+    val progress = remember(value) { androidx.compose.animation.core.Animatable(if (reduce) 1f else 0f) }
+    LaunchedEffect(value) {
+        delay(300L)
+        progress.animateTo(1f, tween(900))
+    }
+    if (progress.value >= 1f) return value
+    val (number, decimals, suffix) = match.destructured
+    return "%.${decimals.length}f".format(java.util.Locale.US, number.toFloat() * progress.value) + suffix
+}
+
+/** Satu baris statistik: label di kiri, angka tebal di kanan. */
+@Composable
+private fun ArtistStatLine(label: String, value: String) {
+    val onSurface = MaterialTheme.colorScheme.onSurface
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(top = 11.dp, bottom = 11.dp, end = 16.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodyLarge.copy(fontSize = 15.sp),
+            color = onSurface,
+            modifier = Modifier.weight(1f),
+        )
+        Text(
+            text = countUp(value),
+            style = MaterialTheme.typography.bodyLarge.copy(fontSize = 22.sp, fontWeight = FontWeight.Bold),
+            color = onSurface,
+            maxLines = 1,
+        )
+    }
 }
 
 /** "Zenith Music for <nama>"; nama buatan pengguna didahulukan, seperti di seluruh aplikasi. */
@@ -3057,9 +3419,11 @@ private fun CircleIconButton(
     val haptics = rememberHaptics()
     val glassOn = LocalLiquidGlassEnabled.current && isGlassSupported()
     val primary = MaterialTheme.colorScheme.primary
-    // Tint putih 0,10 di atas kaca; tombol aktif memakai warna utama 0,45.
+    // Mode terang: veil gelap tipis seperti Apple Music. Mode gelap: tint putih.
+    // Tombol aktif tidak diberi warna: hanya ikonnya yang jadi putih penuh.
+    val lightTheme = MaterialTheme.colorScheme.onSurface.luminance() < 0.5f
     val fill = when {
-        active -> primary.copy(alpha = 0.45f)
+        lightTheme -> Color.Black.copy(alpha = 0.10f)
         glassOn -> Color.White.copy(alpha = 0.10f)
         else -> Color.White.copy(alpha = LIGHT_FILL_ALPHA)
     }
@@ -3090,7 +3454,11 @@ private fun CircleIconButton(
         Icon(
             imageVector = icon,
             contentDescription = contentDescription,
-            tint = tint?.takeIf { it.luminance() >= 0.03f } ?: MaterialTheme.colorScheme.onSurface,
+            tint = if (active) {
+                Color.White
+            } else {
+                tint?.takeIf { it.luminance() >= 0.03f } ?: MaterialTheme.colorScheme.onSurface
+            },
             modifier = Modifier.size(size * iconScale),
         )
     }
@@ -3955,7 +4323,8 @@ private fun MostPlayedHero(
     // Mosaic direkam sekali; salinan blur di kaki memakai rekaman yang sama.
     val shared = rememberGraphicsLayer()
     val reduceDynamicBlur by AppSettings.reduceDynamicBlur.collectAsStateWithLifecycle()
-    val blurFoot = !reduceDynamicBlur && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+    val progressive = rememberHeroProgressive()
+    val blurFoot = !progressive && !reduceDynamicBlur && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
     val footLayer = rememberGraphicsLayer()
     val foot = remember { FootSnapshot() }
     var onScreen by remember { mutableStateOf(true) }
@@ -4012,7 +4381,7 @@ private fun MostPlayedHero(
         // hero), di tengah, lalu dipotong di tepi hero. Susunan tile-nya sama
         // persis dengan cover yang terbang, hanya lebih besar.
         Box(
-            Modifier.matchParentSize().rocklyHeroScroll(scrolled).layout { measurable, constraints ->
+            Modifier.matchParentSize().heroProgressive(progressive, palette.background).rocklyHeroScroll(scrolled).layout { measurable, constraints ->
                 val w = constraints.maxWidth
                 val h = constraints.maxHeight
                 val side = maxOf(w, h)
@@ -4090,7 +4459,7 @@ private fun MostPlayedHero(
             Modifier
                 .matchParentSize()
                 .background(
-                    Brush.verticalGradient(
+                    if (progressive) easedFade(from = 0.62f, to = 0.99f, color = palette.background) else Brush.verticalGradient(
                         // Banyak titik di sepanjang kurva halus (ease), dekat dengan
                         // wash cover terbang (CoverFlight) supaya pendaratan tetap mulus.
                         0.00f to clear,
@@ -4139,6 +4508,7 @@ private fun FolderCoverHero(
 ) {
     val coverUrl = page.thumbnailUrl ?: songs.firstOrNull { it.thumbnailUrl != null }?.thumbnailUrl
     var artFailed by remember(coverUrl) { mutableStateOf(false) }
+    val progressive = rememberHeroProgressive()
 
     Box(
         modifier
@@ -4165,7 +4535,7 @@ private fun FolderCoverHero(
     ) {
         // Seni lebih tinggi daripada hero: kelebihannya menjulur ke atas.
         Box(
-            Modifier.rocklyHeroScroll(scrolled).layout { measurable, constraints ->
+            Modifier.heroProgressive(progressive, palette.background).rocklyHeroScroll(scrolled).layout { measurable, constraints ->
                 val extra = LIKED_OVERSCROLL.roundToPx()
                 val placeable = measurable.measure(
                     Constraints.fixed(constraints.maxWidth, constraints.maxHeight + extra),
@@ -4203,7 +4573,7 @@ private fun FolderCoverHero(
             Modifier
                 .matchParentSize()
                 .background(
-                    Brush.verticalGradient(
+                    if (progressive) easedFade(from = 0.62f, to = 0.99f, color = palette.background) else Brush.verticalGradient(
                         0.00f to page0,
                         0.50f to page0,
                         0.62f to palette.background.copy(alpha = 0.25f),
@@ -4235,6 +4605,14 @@ private fun DetailPage.isAlbumHero(): Boolean =
     (type == BrowseType.ALBUM || type == BrowseType.PLAYLIST) && mix == null && covers.isEmpty() &&
         !isFolderCover() && !isLikedMusic()
 
+/** Halaman yang logo, canvas, dan warnanya bisa diatur sendiri. */
+private fun DetailPage.canCustomize(): Boolean =
+    isAlbumHero() && (
+        !browseId.startsWith("local:") ||
+            (type == BrowseType.PLAYLIST &&
+                (browseId.startsWith("local:playlist:") || browseId.startsWith(OfflinePlaylists.PREFIX)))
+        )
+
 /** Hero album sedikit lebih tinggi dari hero folder, supaya cover persegi tidak banyak terpotong. */
 private const val ALBUM_HERO_HEIGHT_SCALE = 1.13f
 
@@ -4259,6 +4637,10 @@ private fun AlbumHero(
     modifier: Modifier = Modifier,
     /** Seberapa jauh header sudah ter-scroll ke atas, px; cover/klip blur karenanya (Rockly Flow). */
     scrolled: () -> Float = { 0f },
+    /** Penempatan klip unggahan pengguna (tab Canvas): zoom, serta geser X dan Y dalam dp. */
+    canvasScale: Float = 1f,
+    canvasX: Float = 0f,
+    canvasY: Float = 0f,
 ) {
     val coverUrl = page.thumbnailUrl
     var artFailed by remember(coverUrl) { mutableStateOf(false) }
@@ -4268,6 +4650,7 @@ private fun AlbumHero(
     val flowParallax by AppSettings.appleMusicBlur.collectAsStateWithLifecycle()
     val reduceMotion by AppSettings.reduceAnimation.collectAsStateWithLifecycle()
     val heroHeightPx = with(LocalDensity.current) { height.toPx() }
+    val progressive = rememberHeroProgressive()
     val parallaxY: () -> Float = {
         if (flowParallax && !reduceMotion) {
             minOf(scrolled().coerceAtLeast(0f) * HERO_PARALLAX_RATE, heroHeightPx * HERO_PARALLAX_MAX)
@@ -4299,6 +4682,8 @@ private fun AlbumHero(
             }
             .coverFlightTarget(page.browseId, 0.dp, palette.background),
     ) {
+        // Gambar diam, lapisan parallax, dan klip di-blur bertahap bersama.
+        Box(Modifier.matchParentSize().heroProgressive(progressive, palette.background)) {
         // Seni lebih tinggi daripada hero: kelebihannya menjulur ke atas.
         Box(
             Modifier
@@ -4337,10 +4722,19 @@ private fun AlbumHero(
             )
         }
 
+        androidx.compose.runtime.SideEffect {
+            coverUrl.artworkAt(HEADER_ART_PX)?.let { ParallaxStore.art[page.browseId] = it }
+        }
+        val parallax = ParallaxStore.get(LocalContext.current, page.browseId)
+            .let { if (it.on) it else it.copy(layers = emptyList()) }
+            .takeIf { it.layers.isNotEmpty() || it.particle.preset != 0 }
+        Box(Modifier.matchParentSize().reportHeroAspect())
+        parallax?.let { ParallaxLayers(it, Modifier.matchParentSize().graphicsLayer { translationY = parallaxY() }) }
+
         // Cover animasi di atas gambar diam dan di bawah gradien kaki, di kotak
         // yang sama dengan target terbang. Selalu berjalan: halaman ini hanya
         // hidup selagi dibaca.
-        canvas?.let { clip ->
+        canvas?.takeUnless { parallax != null }?.let { clip ->
             val frameGrab = remember(clip) { CanvasFrameGrab() }
             RegisterCoverFlightGrab(page.browseId, frameGrab)
             var clipShown by remember(clip) { mutableStateOf(false) }
@@ -4356,7 +4750,10 @@ private fun AlbumHero(
                     .matchParentSize()
                     .graphicsLayer {
                         alpha = clipAlpha
-                        translationY = parallaxY()
+                        scaleX = canvasScale
+                        scaleY = canvasScale
+                        translationX = canvasX.dp.toPx()
+                        translationY = parallaxY() + canvasY.dp.toPx()
                     }
                     // Klip ikut blur seiring halaman di-scroll.
                     .rocklyScrollBlur(scrolled),
@@ -4368,13 +4765,21 @@ private fun AlbumHero(
             )
         }
 
+        }
+
         // Berakhir di warna halaman penuh, jadi tidak ada tepi tempat seni berhenti.
         // Mulai agak lebih bawah daripada hero folder: sampul album lebih banyak
         // yang perlu terbaca.
         Box(
             Modifier
                 .matchParentSize()
-                .background(easedFade(from = 0.45f, to = 0.99f, color = palette.background)),
+                .background(
+                    easedFade(
+                        from = if (progressive) 0.62f else 0.45f,
+                        to = 0.99f,
+                        color = palette.background,
+                    ),
+                ),
         )
 
         // Sedikit gelap di atas supaya ikon bar kaca tetap terbaca.
@@ -4410,6 +4815,7 @@ private fun MixHero(
     scrolled: () -> Float = { 0f },
 ) {
     val mixTitle = page.mix ?: return
+    val progressive = rememberHeroProgressive()
     Box(
         modifier
             .layout { measurable, constraints ->
@@ -4435,7 +4841,7 @@ private fun MixHero(
     ) {
         // Cairan lebih tinggi daripada hero: kelebihannya menjulur ke atas.
         Box(
-            Modifier.rocklyHeroScroll(scrolled).layout { measurable, constraints ->
+            Modifier.heroProgressive(progressive, palette.background).rocklyHeroScroll(scrolled).layout { measurable, constraints ->
                 val extra = LIKED_OVERSCROLL.roundToPx()
                 val placeable = measurable.measure(
                     Constraints.fixed(constraints.maxWidth, constraints.maxHeight + extra),
@@ -4451,7 +4857,7 @@ private fun MixHero(
             Modifier
                 .matchParentSize()
                 .background(
-                    Brush.verticalGradient(
+                    if (progressive) easedFade(from = 0.62f, to = 0.99f, color = palette.background) else Brush.verticalGradient(
                         0.00f to page0,
                         0.58f to page0,
                         0.68f to palette.background.copy(alpha = 0.25f),
@@ -4574,6 +4980,7 @@ private fun LikedMusicHero(
 ) {
     // Beberapa cover saja, diundi sekali lalu dipakai ulang selama 24 jam.
     val covers = rememberLikedCovers(page.browseId, songs)
+    val progressive = rememberHeroProgressive()
 
     Box(
         modifier
@@ -4605,7 +5012,7 @@ private fun LikedMusicHero(
     ) {
         // Seni sengaja lebih tinggi daripada hero: kelebihannya menjulur ke atas.
         Box(
-            Modifier.rocklyHeroScroll(scrolled).layout { measurable, constraints ->
+            Modifier.heroProgressive(progressive, palette.background).rocklyHeroScroll(scrolled).layout { measurable, constraints ->
                 val extra = LIKED_OVERSCROLL.roundToPx()
                 val placeable = measurable.measure(
                     Constraints.fixed(constraints.maxWidth, constraints.maxHeight + extra),
@@ -4626,7 +5033,7 @@ private fun LikedMusicHero(
             Modifier
                 .matchParentSize()
                 .background(
-                    Brush.verticalGradient(
+                    if (progressive) easedFade(from = 0.62f, to = 0.99f, color = palette.background) else Brush.verticalGradient(
                         0.00f to page0,
                         0.50f to page0,
                         0.62f to palette.background.copy(alpha = 0.25f),

@@ -19,6 +19,8 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -264,6 +266,7 @@ fun SettingsScreen(
     val nerdStats by AppSettings.showNerdStats.collectAsStateWithLifecycle()
     val listenTogetherButton by AppSettings.showListenTogetherButton.collectAsStateWithLifecycle()
     val listenTogetherTab by AppSettings.showListenTogetherTab.collectAsStateWithLifecycle()
+    val radioTab by AppSettings.showRadioTab.collectAsStateWithLifecycle()
     val searchTabSeparate by AppSettings.searchTabSeparate.collectAsStateWithLifecycle()
     val reduceAnimation by AppSettings.reduceAnimation.collectAsStateWithLifecycle()
     val coverSlideAnimation by AppSettings.coverSlideAnimation.collectAsStateWithLifecycle()
@@ -274,6 +277,8 @@ fun SettingsScreen(
     val liquidGlassSupported = isGlassSupported()
     val lyricsBlur by AppSettings.lyricsBlur.collectAsStateWithLifecycle()
     val liquidFlow by AppSettings.liquidFlow.collectAsStateWithLifecycle()
+    val glowWave by AppSettings.glowWave.collectAsStateWithLifecycle()
+    val luminaFlow by AppSettings.luminaFlow.collectAsStateWithLifecycle()
     val lyricsSparkle by AppSettings.lyricsSparkle.collectAsStateWithLifecycle()
     val signatureApiEnabled by AppSettings.signatureApiEnabled.collectAsStateWithLifecycle()
     val signatureApiUrl by AppSettings.signatureApiUrl.collectAsStateWithLifecycle()
@@ -288,6 +293,7 @@ fun SettingsScreen(
     val lyricsSources by AppSettings.lyricsSources.collectAsStateWithLifecycle()
     val translationLanguage by AppSettings.translationLanguage.collectAsStateWithLifecycle()
     val theme by AppSettings.themeMode.collectAsStateWithLifecycle()
+    val artistPageDark by AppSettings.artistPageAlwaysDark.collectAsStateWithLifecycle()
     val appFont by AppSettings.appFont.collectAsStateWithLifecycle()
     val accentColor by AppSettings.accentColor.collectAsStateWithLifecycle()
     val outputPcmMode by AppSettings.outputPcmMode.collectAsStateWithLifecycle()
@@ -317,6 +323,8 @@ fun SettingsScreen(
     val pauseOnZeroVolume by AppSettings.pauseOnZeroVolume.collectAsStateWithLifecycle()
     val hideVolumeBar by AppSettings.hideVolumeBar.collectAsStateWithLifecycle()
     val hideStatusBarInPlayer by AppSettings.hideStatusBarInPlayer.collectAsStateWithLifecycle()
+    val keepScreenOn by AppSettings.keepScreenOn.collectAsStateWithLifecycle()
+    val autoPlayOnBluetoothConnection by AppSettings.autoPlayOnBluetoothConnection.collectAsStateWithLifecycle()
     val hideSongStatus by AppSettings.hideSongStatus.collectAsStateWithLifecycle()
     val showQueueHistory by AppSettings.showQueueHistory.collectAsStateWithLifecycle()
     val swipeToPlayNext by AppSettings.swipeToPlayNext.collectAsStateWithLifecycle()
@@ -366,6 +374,7 @@ fun SettingsScreen(
     // exactly as if the field weren't there.
     // Saveable so a search survives a trip into one of the pages it found.
     var searchQuery by rememberSaveable { mutableStateOf("") }
+    var lyricEffectsOpen by rememberSaveable { mutableStateOf(false) }
     // What the last export or import did, shown on the row that did it rather
     // than as a toast: a backup is the one action here whose outcome nobody can
     // check by looking at the app afterwards. Held per direction, or an import's
@@ -1103,6 +1112,22 @@ fun SettingsScreen(
         }
 
         if (shows(SettingsCategory.PLAYBACK)) SearchableSettingsGroup(search, header = stringResource(R.string.settings_group_video)) {
+            val keepVideoTitle = stringResource(R.string.keep_video_mode)
+            row(keepVideoTitle, "video", "music video") {
+                val keepVideo by AppSettings.keepVideoMode.collectAsStateWithLifecycle()
+                SettingsRow(
+                    icon = SfIcons.AutoAwesome,
+                    title = keepVideoTitle,
+                    subtitle = stringResource(R.string.keep_video_mode_subtitle),
+                    trailing = {
+                        IosSwitch(
+                            checked = keepVideo,
+                            onCheckedChange = AppSettings::setKeepVideoMode,
+                        )
+                    },
+                    onClick = { AppSettings.setKeepVideoMode(!keepVideo) },
+                )
+            }
             val smartAlignmentTitle = stringResource(R.string.smart_version_alignment)
             row(smartAlignmentTitle, "alignment", "sync", "waveform", "video", "audio", "skit", "intro") {
                 SettingsRow(
@@ -1214,6 +1239,21 @@ fun SettingsScreen(
         }
 
         if (shows(SettingsCategory.APPEARANCE)) SearchableSettingsGroup(search, header = stringResource(R.string.settings_group_theme)) {
+            val artistDarkTitle = stringResource(R.string.artist_page_dark)
+            row(artistDarkTitle, "artist", "dark mode", "light mode") {
+                SettingsRow(
+                    icon = SfIcons.AutoAwesome,
+                    title = artistDarkTitle,
+                    subtitle = stringResource(R.string.artist_page_dark_subtitle),
+                    trailing = {
+                        IosSwitch(
+                            checked = artistPageDark,
+                            onCheckedChange = AppSettings::setArtistPageAlwaysDark,
+                        )
+                    },
+                    onClick = { AppSettings.setArtistPageAlwaysDark(!artistPageDark) },
+                )
+            }
             val themeTitle = stringResource(R.string.theme)
             row(themeTitle, "dark mode", "light mode") {
                 SettingsRow(icon = Icons.Rounded.Brightness4, title = themeTitle)
@@ -1450,6 +1490,22 @@ fun SettingsScreen(
         }
 
         if (shows(SettingsCategory.CONTENT)) SearchableSettingsGroup(search, header = stringResource(R.string.settings_group_navigation)) {
+            val radioTabTitle = stringResource(R.string.show_radio_tab)
+            row(radioTabTitle, "radio", "tab", "navbar", "navigation", "stasiun", "station") {
+                SettingsRow(
+                    icon = SfIcons.Radio,
+                    title = radioTabTitle,
+                    subtitle = stringResource(R.string.show_radio_tab_subtitle),
+                    badge = stringResource(R.string.experimental),
+                    trailing = {
+                        IosSwitch(
+                            checked = radioTab,
+                            onCheckedChange = AppSettings::setShowRadioTab,
+                        )
+                    },
+                    onClick = { AppSettings.setShowRadioTab(!radioTab) },
+                )
+            }
             val listenTogetherTabTitle = stringResource(R.string.show_listen_together_tab)
             row(listenTogetherTabTitle, "party", "jam", "tab", "navbar", "navigation", "listen together") {
                 SettingsRow(
@@ -1809,6 +1865,7 @@ fun SettingsScreen(
                     onClick = { exportPicker.launch(Backup.suggestedName()) },
                 )
             }
+
             val importDataTitle = stringResource(R.string.import_data)
             row(importDataTitle, "backup", "restore") {
                 SettingsRow(
@@ -1887,6 +1944,21 @@ fun SettingsScreen(
                     onClick = { AppSettings.setSmoothPause(!smoothPause) },
                 )
             }
+            val autoPlayBluetoothTitle = stringResource(R.string.auto_play_on_bluetooth_connection)
+            row(autoPlayBluetoothTitle, "bluetooth", "auto", "play", "headphones") {
+                SettingsRow(
+                    icon = SfIcons.Bluetooth,
+                    title = autoPlayBluetoothTitle,
+                    subtitle = stringResource(R.string.auto_play_on_bluetooth_connection_subtitle),
+                    trailing = {
+                        IosSwitch(
+                            checked = autoPlayOnBluetoothConnection,
+                            onCheckedChange = AppSettings::setAutoPlayOnBluetoothConnection,
+                        )
+                    },
+                    onClick = { AppSettings.setAutoPlayOnBluetoothConnection(!autoPlayOnBluetoothConnection) },
+                )
+            }
             val pauseOnZeroVolumeTitle = stringResource(R.string.pause_on_zero_volume)
             row(pauseOnZeroVolumeTitle, "volume", "pause", "mute", "player") {
                 SettingsRow(
@@ -1933,6 +2005,21 @@ fun SettingsScreen(
                         )
                     },
                     onClick = { AppSettings.setHideStatusBarInPlayer(!hideStatusBarInPlayer) },
+                )
+            }
+            val keepScreenOnTitle = stringResource(R.string.keep_screen_on)
+            row(keepScreenOnTitle, "screen", "awake", "display", "timeout", "player") {
+                SettingsRow(
+                    icon = SfIcons.Brightness,
+                    title = keepScreenOnTitle,
+                    subtitle = stringResource(R.string.keep_screen_on_subtitle),
+                    trailing = {
+                        IosSwitch(
+                            checked = keepScreenOn,
+                            onCheckedChange = AppSettings::setKeepScreenOn,
+                        )
+                    },
+                    onClick = { AppSettings.setKeepScreenOn(!keepScreenOn) },
                 )
             }
             val showQueueHistoryTitle = stringResource(R.string.show_queue_history)
@@ -2033,6 +2120,53 @@ fun SettingsScreen(
                         onClick = { AppSettings.setLyricsBlur(!lyricsBlur) },
                     )
                 }
+                val lyricEffectsTitle = stringResource(R.string.lyric_effects)
+                row(lyricEffectsTitle, "lyrics", "effect", "lumina", "liquidflow", "sparkle") {
+                    SettingsRow(
+                        icon = SfIcons.AutoAwesome,
+                        title = lyricEffectsTitle,
+                        subtitle = when {
+                            luminaFlow -> stringResource(R.string.lumina_flow)
+                            glowWave -> stringResource(R.string.glow_wave)
+                            liquidFlow -> stringResource(R.string.liquid_flow)
+                            else -> stringResource(R.string.lyric_effects_default)
+                        },
+                        trailing = { Chevron() },
+                        onClick = { lyricEffectsOpen = !lyricEffectsOpen },
+                    )
+                }
+                // Selalu terbuka saat mencari supaya saklarnya tetap ketemu.
+                if (lyricEffectsOpen || searchQuery.isNotBlank()) {
+                val glowWaveTitle = stringResource(R.string.glow_wave)
+                row(glowWaveTitle, "lyrics", "lumina", "glow", "wave", "morphe", "effect") {
+                    SettingsRow(
+                        icon = SfIcons.AutoAwesome,
+                        title = glowWaveTitle,
+                        subtitle = stringResource(R.string.glow_wave_subtitle),
+                        trailing = {
+                            IosSwitch(
+                                checked = glowWave,
+                                onCheckedChange = AppSettings::setGlowWave,
+                            )
+                        },
+                        onClick = { AppSettings.setGlowWave(!glowWave) },
+                    )
+                }
+                val luminaFlowTitle = stringResource(R.string.lumina_flow)
+                row(luminaFlowTitle, "lyrics", "lumina", "liquidflow", "combo", "effect") {
+                    SettingsRow(
+                        icon = SfIcons.AutoAwesome,
+                        title = luminaFlowTitle,
+                        subtitle = stringResource(R.string.lumina_flow_subtitle),
+                        trailing = {
+                            IosSwitch(
+                                checked = luminaFlow,
+                                onCheckedChange = AppSettings::setLuminaFlow,
+                            )
+                        },
+                        onClick = { AppSettings.setLuminaFlow(!luminaFlow) },
+                    )
+                }
                 val liquidFlowTitle = stringResource(R.string.liquid_flow)
                 row(liquidFlowTitle, "lyrics", "liquidflow", "effect") {
                     SettingsRow(
@@ -2050,7 +2184,7 @@ fun SettingsScreen(
                 }
                 // Sparkle adalah bagian dari efek LiquidFlow, jadi pengaturannya
                 // hanya muncul saat LiquidFlow nyala.
-                if (liquidFlow) {
+                if (liquidFlow || luminaFlow) {
                     val lyricsSparkleTitle = stringResource(R.string.lyrics_sparkle)
                     row(lyricsSparkleTitle, "lyrics", "sparkle", "particles", "liquidflow") {
                         SettingsRow(
@@ -2066,6 +2200,7 @@ fun SettingsScreen(
                             onClick = { AppSettings.setLyricsSparkle(!lyricsSparkle) },
                         )
                     }
+                }
                 }
                 val lyricsSourcesTitle = stringResource(R.string.lyrics_sources)
                 row(lyricsSourcesTitle, "lyrics", "lrclib", "musixmatch") {
@@ -2164,7 +2299,7 @@ fun SettingsScreen(
                     )
                 }
             }
-            val appleMusicBlurTitle = "Rockly Flow (Beta)"
+            val appleMusicBlurTitle = "Rockly Flow"
             row(appleMusicBlurTitle, "background", "player", "blur", "flow", "rockly", "beta") {
                 // Menyalakan lewat popup Beta; mematikan langsung.
                 val onRocklyToggle: (Boolean) -> Unit = { on ->
@@ -2179,6 +2314,7 @@ fun SettingsScreen(
                     icon = SfIcons.Gradient,
                     title = appleMusicBlurTitle,
                     subtitle = "Smooth, deep artwork blur backdrop behind player controls",
+                    badge = "Beta",
                     trailing = {
                         // Di-reset tiap popup ditutup tanpa menyalakan, supaya thumb balik ke off.
                         androidx.compose.runtime.key(rocklySwitchSync) {
@@ -3221,6 +3357,7 @@ internal fun RowDivider() {
  * to approximate with the nearest speaker outline. Exactly one of it and [icon]
  * is expected; the painter wins where both are given.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun SettingsRow(
     icon: ImageVector? = null,
@@ -3260,18 +3397,20 @@ internal fun SettingsRow(
         }
         Spacer(Modifier.width(ICON_GAP))
         Column(Modifier.weight(1f)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            // Judul utuh dulu; badge turun ke baris bawah bila tidak muat di sebelahnya.
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
                 Text(
                     text = title,
                     style = MaterialTheme.typography.bodyLarge,
                     color = MaterialTheme.colorScheme.onBackground,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
-                    // Judul yang mengalah saat sempit; badge diukur lebih dulu dan tetap utuh.
-                    modifier = Modifier.weight(1f, fill = false),
                 )
                 if (badge != null) {
-                    Spacer(Modifier.width(8.dp))
                     Badge(badge)
                 }
             }
@@ -3319,6 +3458,7 @@ private val LocalSubRowStandalone = staticCompositionLocalOf { false }
  * Also drawn as a plain toggle row of its own, under a divider. There it gets
  * the same gap above its title as below it, or the title sits on the line.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun SettingsSubRow(
     title: String,
@@ -3342,17 +3482,19 @@ internal fun SettingsSubRow(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(modifier = Modifier.weight(1f)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
                 Text(
                     text = title,
                     style = MaterialTheme.typography.bodyLarge,
                     color = MaterialTheme.colorScheme.onBackground,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false),
                 )
                 if (badge != null) {
-                    Spacer(Modifier.width(8.dp))
                     Badge(badge)
                 }
             }
@@ -3570,6 +3712,7 @@ private fun LiquidGlassSettingsContent() {
     val progressiveBlur by AppSettings.progressiveBlur.collectAsStateWithLifecycle()
     val custom by AppSettings.glassCustom.collectAsStateWithLifecycle()
     val indicator by AppSettings.glassIndicator.collectAsStateWithLifecycle()
+
     val supported = isGlassSupported()
     val glassOutsideNavBar by AppSettings.glassOutsideNavBar.collectAsStateWithLifecycle()
     val active = (liquidGlass || glassOutsideNavBar) && supported
@@ -3657,6 +3800,8 @@ private fun LiquidGlassSettingsContent() {
         }
     }
 
+    PopupGlassGroup(active = active)
+
     SettingsGroup(
         header = stringResource(R.string.glass_section_ready_presets),
         footer = stringResource(R.string.glass_footer_ready_presets),
@@ -3686,8 +3831,10 @@ private fun LiquidGlassSettingsContent() {
         header = stringResource(R.string.glass_section_my_presets),
         footer = stringResource(R.string.glass_footer_my_presets),
     ) {
+        val popupNow = currentPopupGlassState()
         userPresets.forEach { preset ->
-            val selected = preset.matches(clarity.level, frosted, custom, indicator, bar)
+            val selected = preset.matches(clarity.level, frosted, custom, indicator, bar) &&
+                (preset.popup == null || preset.popup == popupNow)
             SettingsRow(
                 title = preset.name,
                 enabled = active,
@@ -4376,6 +4523,101 @@ private fun GlassPreset.titleRes(): Int = when (this) {
 
 private fun GlassPreset.subtitleRes(): Int = when (this) {
     GlassPreset.DEFAULT -> R.string.glass_preset_default_subtitle
+}
+
+/** Setelan popup saat ini; dibaca sebagai state supaya tanda centang preset ikut berubah. */
+@Composable
+private fun currentPopupGlassState(): com.music.zenith.data.settings.GlassPopupSettings {
+    val clarity by AppSettings.popupGlassClarityLevel.collectAsStateWithLifecycle()
+    val blur by AppSettings.popupGlassBlur.collectAsStateWithLifecycle()
+    val tint by AppSettings.popupGlassTint.collectAsStateWithLifecycle()
+    val shade by AppSettings.popupGlassShade.collectAsStateWithLifecycle()
+    val clarityDark by AppSettings.popupGlassClarityLevelDark.collectAsStateWithLifecycle()
+    val blurDark by AppSettings.popupGlassBlurDark.collectAsStateWithLifecycle()
+    val tintDark by AppSettings.popupGlassTintDark.collectAsStateWithLifecycle()
+    val shadeDark by AppSettings.popupGlassShadeDark.collectAsStateWithLifecycle()
+    return com.music.zenith.data.settings.GlassPopupSettings(
+        clarity, blur, tint, shade, clarityDark, blurDark, tintDark, shadeDark,
+    )
+}
+
+/** Grup setelan kaca popup; saklar memilih preset terang atau gelap yang diedit. */
+@Composable
+private fun PopupGlassGroup(active: Boolean) {
+    val dark = MaterialTheme.colorScheme.surface.luminance() <= 0.5f
+    val setDark: (Boolean) -> Unit = { AppSettings.setThemeMode(if (it) ThemeMode.DARK else ThemeMode.LIGHT) }
+    val clarityFlow = if (dark) AppSettings.popupGlassClarityLevelDark else AppSettings.popupGlassClarityLevel
+    val blurFlow = if (dark) AppSettings.popupGlassBlurDark else AppSettings.popupGlassBlur
+    val tintFlow = if (dark) AppSettings.popupGlassTintDark else AppSettings.popupGlassTint
+    val clarity by clarityFlow.collectAsStateWithLifecycle()
+    val blur by blurFlow.collectAsStateWithLifecycle()
+    val tint by tintFlow.collectAsStateWithLifecycle()
+    val shadeFlow = if (dark) AppSettings.popupGlassShadeDark else AppSettings.popupGlassShade
+    val shade by shadeFlow.collectAsStateWithLifecycle()
+    fun percent(v: Float) = "${(v * 100f).roundToInt()}%"
+
+    SettingsGroup(
+        header = stringResource(R.string.glass_section_popup),
+        footer = stringResource(R.string.glass_footer_popup),
+    ) {
+        SettingsRow(
+            title = stringResource(R.string.glass_popup_edit_dark),
+            subtitle = stringResource(
+                if (dark) R.string.glass_popup_editing_dark else R.string.glass_popup_editing_light,
+            ),
+            enabled = active,
+            trailing = {
+                IosSwitch(
+                    checked = dark,
+                    onCheckedChange = setDark,
+                    enabled = active,
+                )
+            },
+            onClick = { setDark(!dark) },
+        )
+        RowDivider()
+        GlassSliderRow(
+            title = stringResource(R.string.glass_popup_clarity),
+            valueText = percent(clarity),
+            value = clarity,
+            range = 0f..1f,
+            enabled = active,
+            onValueChange = { AppSettings.setPopupGlassClarity(dark, it) },
+        )
+        RowDivider()
+        GlassSliderRow(
+            title = stringResource(R.string.glass_popup_blur),
+            valueText = percent(blur),
+            value = blur,
+            range = 0f..2f,
+            enabled = active,
+            onValueChange = { AppSettings.setPopupGlassBlur(dark, it) },
+        )
+        RowDivider()
+        GlassSliderRow(
+            title = stringResource(R.string.glass_popup_tint),
+            valueText = percent(tint),
+            value = tint,
+            range = 0f..2f,
+            enabled = active,
+            onValueChange = { AppSettings.setPopupGlassTint(dark, it) },
+        )
+        RowDivider()
+        GlassSliderRow(
+            title = stringResource(R.string.glass_popup_shade),
+            valueText = percent(shade),
+            value = shade,
+            range = 0f..0.9f,
+            enabled = true,
+            onValueChange = { AppSettings.setPopupGlassShade(dark, it) },
+        )
+        RowDivider()
+        SettingsRow(
+            title = stringResource(R.string.glass_popup_reset),
+            enabled = active,
+            onClick = { AppSettings.resetPopupGlass(dark) },
+        )
+    }
 }
 
 /** Satu baris slider: judul dan nilai di atas, slider di bawah, [below] opsional di bawah slider. */

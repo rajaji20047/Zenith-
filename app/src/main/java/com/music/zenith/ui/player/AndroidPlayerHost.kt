@@ -36,7 +36,14 @@ import com.music.zenith.ui.components.backdrop.backdrops.layerBackdrop
 import com.music.zenith.ui.components.backdrop.backdrops.rememberLayerBackdrop
 import com.music.zenith.ui.components.isGlassSupported
 import com.music.zenith.ui.components.liquidGlassRim
+import com.music.zenith.ui.components.liquidGlass
+import com.music.zenith.ui.components.navGlassTint
+import androidx.compose.ui.graphics.luminance
+import com.music.zenith.ui.components.popupGlassCustom
+import com.music.zenith.ui.components.popupGlassClarity
+import com.music.zenith.data.settings.GlassBarMetrics
 import com.music.zenith.ui.components.menuBackdropFrost
+import com.music.zenith.ui.components.refractiveMenuGlass
 import dev.chrisbanes.haze.HazeState
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -72,11 +79,14 @@ class AndroidPlayerHost(context: Context) : PlayerHost {
         override val showQueueHistory get() = AppSettings.showQueueHistory
         override val hideVolumeBar get() = AppSettings.hideVolumeBar
         override val hideStatusBar get() = AppSettings.hideStatusBarInPlayer
+        override val keepScreenOn get() = AppSettings.keepScreenOn
         override val lastPlayerScreen get() = AppSettings.lastPlayerScreen
         override val legacyMeshGradient get() = AppSettings.legacyMeshGradient
         override val appleMusicBlur get() = AppSettings.appleMusicBlur
         override val lyricsBlur get() = AppSettings.lyricsBlur
         override val liquidFlow get() = AppSettings.liquidFlow
+        override val glowWave get() = AppSettings.glowWave
+        override val luminaFlow get() = AppSettings.luminaFlow
         override val lyricsOffsetMs get() = AppSettings.lyricsOffsetMs
         override val lyricsOffsetGlobal get() = AppSettings.lyricsOffsetGlobal
         override val lyricsSourceOrder get() = AppSettings.lyricsSourceOrder
@@ -104,6 +114,7 @@ class AndroidPlayerHost(context: Context) : PlayerHost {
         override val crossfadeRunning get() = AppSettings.crossfadeRunning
         override val skipCrossfadeMs get() = AppSettings.skipCrossfadeMs
         override val mixFadeMs get() = AppSettings.mixFadeMs
+        override val keepVideoMode get() = AppSettings.keepVideoMode
         override val mixIncomingArtworkUrl get() = AppSettings.mixIncomingArtworkUrl
         override val smartMixBlend get() = AppSettings.smartMixBlend
         override val smartMixView get() = AppSettings.smartMixView
@@ -253,6 +264,10 @@ class AndroidPlayerHost(context: Context) : PlayerHost {
     @Composable
     override fun CastDialog(hazeState: HazeState, onDismiss: () -> Unit) =
         com.music.zenith.ui.components.CastDialog(hazeState = hazeState, onDismiss = onDismiss)
+
+    @Composable
+    override fun SongInfoPopup(hazeState: HazeState, song: Song, onDismiss: () -> Unit) =
+        com.music.zenith.ui.components.SongInfoPopup(hazeState = hazeState, song = song, onDismiss = onDismiss)
 
     @Composable
     override fun AudioPipelineDialog(hazeState: HazeState, isPlaying: Boolean, onDismiss: () -> Unit) =
@@ -408,16 +423,37 @@ private class BackdropPlayerFrost(private val backdrop: LayerBackdrop) : PlayerF
         recording = false
     }
 
-    override fun Modifier.frostPanel(shape: Shape, fill: Color): Modifier = menuBackdropFrost(backdrop, shape, fill)
-
-    override fun Modifier.frostPanel(shape: Shape, fill: Color, saturation: Float): Modifier =
-        menuBackdropFrost(backdrop, shape, fill, saturation)
+    @Composable
+    override fun Modifier.frostPanel(shape: Shape, fill: Color): Modifier =
+        if (shape is androidx.compose.foundation.shape.CornerBasedShape) {
+            navStyleGlass(shape, fill)
+        } else {
+            menuBackdropFrost(backdrop, shape, fill)
+        }
 
     @Composable
-    override fun Modifier.frostRim(shape: Shape): Modifier =
+    override fun Modifier.frostPanel(shape: Shape, fill: Color, saturation: Float): Modifier =
         if (shape is androidx.compose.foundation.shape.CornerBasedShape) {
-            liquidGlassRim(shape, strength = com.music.zenith.ui.components.POPUP_RIM_STRENGTH)
+            navStyleGlass(shape, fill)
         } else {
-            this
+            menuBackdropFrost(backdrop, shape, fill, saturation)
         }
+
+    /** Resep kaca nav bar, dengan clarity dan blur khusus popup. */
+    @Composable
+    private fun Modifier.navStyleGlass(
+        shape: androidx.compose.foundation.shape.CornerBasedShape,
+        fill: Color,
+    ): Modifier {
+        // Only a light popup passes a light fill; drawers stay dark.
+        val dark = fill.luminance() < 0.5f
+        return liquidGlass(
+            shape = shape,
+            surfaceTint = navGlassTint(dark = dark),
+            source = backdrop,
+            clarityOverride = popupGlassClarity(dark),
+            customOverride = popupGlassCustom(dark),
+            edgeDepth = GlassBarMetrics.layout.edgeDepth,
+        )
+    }
 }

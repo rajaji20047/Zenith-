@@ -66,6 +66,7 @@ import com.music.zenith.ui.utils.containSheetGestures
 import com.music.zenith.ui.components.MENU_FROST_ALPHA
 import com.music.zenith.ui.components.MenuFrostDark
 import com.music.zenith.ui.components.liveMenuFrost
+import com.music.zenith.ui.components.popupShade
 import com.music.zenith.ui.haptics.Haptic
 import com.music.zenith.ui.haptics.rememberHaptics
 import dev.chrisbanes.haze.HazeState
@@ -143,11 +144,20 @@ internal fun LyricsOffsetSheet(
                         when {
                             reduceDynamicBlur -> Modifier.background(MenuFrostDark)
                             frost != null -> with(frost) {
-                                Modifier.frostPanel(DrawerShape, MenuFrostDark.copy(alpha = MENU_FROST_ALPHA))
+                                Modifier.frostPanel(
+                                    DrawerShape,
+                                    com.music.zenith.ui.components.playerGlassTint()
+                                        .copy(alpha = com.music.zenith.ui.components.playerGlassAlpha()),
+                                )
                             }
-                            else -> Modifier.liveMenuFrost(hazeState, MenuFrostDark)
+                            else -> Modifier.liveMenuFrost(
+                                hazeState,
+                                com.music.zenith.ui.components.playerGlassTint(),
+                                com.music.zenith.ui.components.playerGlassAlpha(),
+                            )
                         },
                     )
+                    .popupShade()
                     .clickable(
                         indication = null,
                         interactionSource = remember { MutableInteractionSource() },

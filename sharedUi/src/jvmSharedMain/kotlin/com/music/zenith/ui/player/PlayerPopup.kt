@@ -59,6 +59,12 @@ import com.music.zenith.ui.components.PlayerGlassTint
 import com.music.zenith.ui.components.playerGlassAlpha
 import com.music.zenith.ui.components.playerGlassTint
 import com.music.zenith.ui.components.liveMenuFrost
+import com.music.zenith.ui.components.popupShade
+import com.music.zenith.ui.components.POPUP_LIGHT_GLASS
+import com.music.zenith.ui.components.POPUP_LIGHT_GLASS_ALPHA
+import com.music.zenith.ui.components.isLightPopup
+import com.music.zenith.ui.components.playerPopupShade
+import com.music.zenith.ui.components.popupInk
 import com.music.zenith.ui.components.glassGlow
 import com.music.zenith.ui.utils.containSheetGestures
 import dev.chrisbanes.haze.HazeState
@@ -123,6 +129,12 @@ internal fun PlayerPopup(
     val reduceDynamicBlur by PlayerSettings.reduceDynamicBlur.collectAsStateWithLifecycle()
     val reduceAnimation by PlayerSettings.reduceAnimation.collectAsStateWithLifecycle()
     val frost = LocalPlayerFrost.current
+    val light = isLightPopup()
+    val glassFill = if (light) {
+        POPUP_LIGHT_GLASS.copy(alpha = POPUP_LIGHT_GLASS_ALPHA)
+    } else {
+        playerGlassTint().copy(alpha = playerGlassAlpha())
+    }
     val density = LocalDensity.current
     val jellyScope = rememberCoroutineScope()
     val jelly = remember(jellyScope) { PopupJelly(jellyScope) }
@@ -245,19 +257,25 @@ internal fun PlayerPopup(
                     // The same frost the drawers use, so the popup and the ⋯ menu
                     // read as one material over the player.
                     when {
-                        reduceDynamicBlur -> Modifier.background(MenuFrostDark)
+                        reduceDynamicBlur -> Modifier.background(if (light) POPUP_LIGHT_GLASS else MenuFrostDark)
                         frost != null -> with(frost) {
                             Modifier.frostPanel(
                                 POPUP_SHAPE,
-                                playerGlassTint().copy(alpha = playerGlassAlpha()),
+                                glassFill,
                                 PLAYER_GLASS_SATURATION,
                             )
                         }
-                        else -> Modifier.liveMenuFrost(hazeState, playerGlassTint(), playerGlassAlpha())
+                        else -> Modifier.liveMenuFrost(hazeState, glassFill.copy(alpha = 1f), glassFill.alpha)
                     },
                 )
+                // Setengah kekuatan di tema terang supaya teks gelap tetap terbaca.
+                .then(if (light) Modifier.popupShade(0.5f) else Modifier.playerPopupShade())
                 .then(frost?.let { with(it) { Modifier.frostRim(POPUP_SHAPE) } } ?: Modifier)
-                .border(0.5.dp, Color.White.copy(alpha = 0.10f), POPUP_SHAPE)
+                .border(
+                    0.5.dp,
+                    (if (light) Color.Black else Color.White).copy(alpha = if (frost == null) 0.10f else 0f),
+                    POPUP_SHAPE,
+                )
                 .onSizeChanged { cardSize = it }
                 .pointerInput(Unit) {
                     awaitPointerEventScope {
@@ -321,7 +339,7 @@ internal fun PlayerPopup(
                             fontWeight = FontWeight.SemiBold,
                             letterSpacing = (-0.2).sp,
                         ),
-                        color = Color.White,
+                        color = popupInk(),
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(start = 8.dp, bottom = titleGap),

@@ -23,6 +23,8 @@
     <string name="home">홈</string>
     <string name="play">재생</string>
     <string name="explore">신규</string>
+    <string name="radio">라디오</string>
+    <string name="radio_unavailable">라디오 방송국을 불러올 수 없어요</string>
     <string name="listen_now">지금 듣기</string>
     <string name="downloads">다운로드</string>
     <string name="downloaded_songs">다운로드한 곡</string>
@@ -421,7 +423,10 @@
     <string name="clear_image_cache_title">이미지 캐시를 삭제할까요?</string>
     <string name="clear_image_cache_warning">저장된 앨범 아트가 모두 삭제돼요. 필요할 때 다시 다운로드돼요.</string>
     <string name="show_listen_together_tab">함께 듣기 탭 표시</string>
-    <string name="show_listen_together_tab_subtitle">내비게이션 바의 탐색 오른쪽에 “함께” 탭을 추가해요</string>
+    <string name="show_listen_together_tab_subtitle">내비게이션 바의 탐색 오른쪽에 “함께” 탭을 추가해요. 라디오와 함께 중 하나만 켤 수 있어요</string>
+    <string name="experimental">실험적</string>
+    <string name="show_radio_tab">라디오 탭 표시</string>
+    <string name="show_radio_tab_subtitle">내비게이션 바에 라디오 탭을 추가해요. 라디오와 함께 중 하나만 켤 수 있어요</string>
     <string name="search_tab_separate">검색 탭 분리</string>
     <string name="search_tab_separate_subtitle">켜면 검색이 탭 바 옆의 별도 원형 버튼이 돼요. 끄면 iOS처럼 바 안의 네 번째 탭이 돼요</string>
     <string name="show_listen_together_button_subtitle">끄면 플레이어의 가사와 대기열 사이에 오디오 출력 버튼만 표시돼요</string>
@@ -744,6 +749,8 @@
     <string name="recent_single">최신 싱글</string>
     <string name="recent_ep">최신 EP</string>
     <string name="about_album">앨범 정보</string>
+    <string name="artist_stat_listeners">월간 청취자</string>
+    <string name="artist_stat_subscribers">구독자</string>
     <string name="nothing_matches">“%1$s”에 해당하는 항목이 없어요</string>
     <string name="close_search">검색 닫기</string>
     <string name="less">간략히</string>

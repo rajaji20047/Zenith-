@@ -1398,13 +1398,19 @@ fun NowPlayingScreen(
     // CanvasRepository, which is also where the "is this actually the right
     // track" check lives.
     val spotifyCanvasAutoHide by PlayerSettings.spotifyCanvasAutoHide.collectAsStateWithLifecycle()
-    val mixing by PlayerSettings.smartMixInProgress.collectAsStateWithLifecycle()
-    val crossfading by PlayerSettings.crossfadeRunning.collectAsStateWithLifecycle()
+    // Keep video mode: visual transitions fall back to the standard one, the "Mixing" indicator stays.
+    val keepVideo by PlayerSettings.keepVideoMode.collectAsStateWithLifecycle()
+    val smartMixing by PlayerSettings.smartMixInProgress.collectAsStateWithLifecycle()
+    val audioCrossfading by PlayerSettings.crossfadeRunning.collectAsStateWithLifecycle()
+    val mixing = smartMixing && !keepVideo
+    val crossfading = audioCrossfading && !keepVideo
     // Lama crossfade next/prev yang sedang berjalan: dissolve cover memakai
     // durasi yang sama supaya gambar dan audio berganti bersamaan.
-    val skipCrossfadeMs by PlayerSettings.skipCrossfadeMs.collectAsStateWithLifecycle()
+    val runningSkipFadeMs by PlayerSettings.skipCrossfadeMs.collectAsStateWithLifecycle()
+    val skipCrossfadeMs = if (keepVideo) 0L else runningSkipFadeMs
     // Lama mix/crossfade yang sedang berjalan: transisi cover berlangsung selama itu.
-    val mixFadeMs by PlayerSettings.mixFadeMs.collectAsStateWithLifecycle()
+    val runningMixFadeMs by PlayerSettings.mixFadeMs.collectAsStateWithLifecycle()
+    val mixFadeMs = if (keepVideo) 0L else runningMixFadeMs
     // clipMixFade dan clipDimmed ada di bawah, setelah canvas dan keputusan hold mix diketahui.
     // A music video plays its own picture where the sleeve is — see
     // [MusicVideoSurface] — and takes the place of any animated cover.
@@ -1616,6 +1622,16 @@ fun NowPlayingScreen(
     }
 
     val scrub = rememberPlayerScrub(song.videoId, position, durationMs)
+    // A live station (RadioBrowser.ID_PREFIX) has no length to seek in and no lyrics.
+    val liveStream = song.videoId.startsWith("radio:") && !song.videoId.startsWith("radio:ep:")
+    val radioEpisode = song.videoId.startsWith("radio:ep:")
+    val seekBy: ((Long) -> Unit)? = if (radioEpisode) {
+        { delta: Long ->
+            if (durationMs > 0) onSeek((position.positionMs + delta).coerceIn(0L, durationMs))
+        }
+    } else {
+        null
+    }
     // Read by the scrubber itself — see [PlayerScrubber.shown].
     val shown: () -> Float = { scrub.shown(position.positionMs, durationMs) }
     // Back restarts the track rather than stepping back once it is a few
@@ -1716,7 +1732,8 @@ fun NowPlayingScreen(
     // controls from a LaunchedEffect left one composed frame where lyrics were
     // open but the half-player was not, so every trip into lyrics briefly
     // started an exit animation and reversed it on the following frame.
-    val openLyrics: () -> Unit = {
+    val openLyrics: () -> Unit = openLyrics@{
+        if (liveStream) return@openLyrics
         // Dari queue yang sudah terbuka penuh: crossfade, bukan tukar mendadak.
         if (queueOpen && queueSlide.floatValue >= 0.99f) {
             paneSwap.floatValue = 0f
@@ -1734,6 +1751,10 @@ fun NowPlayingScreen(
     }
     val toggleLyrics: () -> Unit = {
         if (lyricsOpen) closeLyrics() else openLyrics()
+    }
+    // Live radio has no lyrics: close the page if it was open when the station started.
+    LaunchedEffect(liveStream) {
+        if (liveStream && lyricsOpen) closeLyrics()
     }
     val toggleQueue: () -> Unit = {
         val opening = !queueOpen
@@ -1780,7 +1801,8 @@ fun NowPlayingScreen(
         derivedStateOf {
             currentMenuOpen() || showAudioPipeline || showCast || showAudioOutput || showVideoQuality ||
                 qualityDetail.open ||
-                showLyricsProviders || showListenTogetherMembers || lyricsShare != null || currentLyricsOffsetOpen
+                showLyricsProviders || showListenTogetherMembers || lyricsShare != null || currentLyricsOffsetOpen ||
+                PlayerSongInfoRequest.target.value != null
         }
     }
     val lyricsShareEnabled = lyricsShareAvailable
@@ -1850,7 +1872,9 @@ fun NowPlayingScreen(
     // recomposition: this is a piece of state on the window, not a per-frame
     // value, and the panel now outlives a track change (see above), so there is
     // no longer a whole-player recomposition standing behind it as a backstop.
-    KeepScreenOn(enabled = lyricsOpen)
+    // The setting alone decides: off means the device timeout applies, lyrics included.
+    val keepScreenOn by PlayerSettings.keepScreenOn.collectAsStateWithLifecycle()
+    KeepScreenOn(enabled = keepScreenOn)
 
     // Back out of the lyrics panel to the player, and only from the player
     // itself out to the mini player.
@@ -2446,8 +2470,10 @@ fun NowPlayingScreen(
     // Canvas gaya Apple Music: video tidak dipudarkan, blur ditumpuk di atasnya.
     // Gaya lain: cover memudar ke backdrop-nya (mesh legacy / blur default) seperti
     // cover biasa, jadi setelan blur benar-benar mengubah tampilan di bawah canvas.
-    val appleCanvasHero = canvas != null && heroMode && canvas.source != CanvasSource.SPOTIFY &&
-        appleDock
+    // Also true for a still sleeve shown full screen, so it gets the same blur
+    // continuation under its foot as a clip does.
+    val appleCanvasHero = heroMode && appleDock && canvas?.source != CanvasSource.SPOTIFY &&
+        (canvas != null || fullBleedArt)
     heroClipGeometry.fade = when {
         appleCanvasHero -> 0f
         clipPortrait -> clipFadeFraction
@@ -2582,6 +2608,7 @@ fun NowPlayingScreen(
             repeatMode = repeatMode,
             autoplayEnabled = autoplayEnabled,
             onToggleLyrics = toggleLyrics,
+            lyricsEnabled = !liveStream && !radioEpisode,
             onToggleQueue = toggleQueue,
             onToggleShuffle = onToggleShuffle,
             onCycleRepeat = onCycleRepeat,
@@ -2631,6 +2658,16 @@ fun NowPlayingScreen(
                 songArtist = song.artist,
                 manualState = manualLyricsState,
                 onManualSearch = onSearchLyricsManually,
+            )
+        }
+        androidx.compose.runtime.DisposableEffect(Unit) {
+            onDispose { PlayerSongInfoRequest.target.value = null }
+        }
+        PlayerSongInfoRequest.target.value?.let { info ->
+            PlayerPlatform.host.SongInfoPopup(
+                hazeState = playerHaze,
+                song = info,
+                onDismiss = { PlayerSongInfoRequest.target.value = null },
             )
         }
         if (showAudioPipeline) {
@@ -2811,7 +2848,8 @@ fun NowPlayingScreen(
     remember(canvas == null) {
         val had = extensionHadCanvas[0]
         extensionHadCanvas[0] = canvas != null
-        val leaving = canvas == null && had && appleDock && !liveReduceMotion &&
+        // With full screen covers on, the blur stays and blends to the still sleeve.
+        val leaving = canvas == null && had && appleDock && !fullBleedArt && !liveReduceMotion &&
             !lyricsOpen && !queueOpen && extensionHasStrip
         extensionLeaving.value = leaving
         true
@@ -2879,7 +2917,7 @@ fun NowPlayingScreen(
     })
     // Strip hanya dibangun kalau memang ada klip yang sedang tampil; lagu tanpa
     // klip tetap memakai swirl/blur diam seperti sebelumnya.
-    val washClip = canvas != null && appleDock
+    val washClip = appleDock && (canvas != null || fullBleedArt)
     // Selama mix dengan hold, sambungan blur menuju frame awal klip tujuan, bukan cover diam.
     val mixWashSource = remember {
         derivedStateOf<ImageBitmap?> { mixTargetFrame ?: currentFullArtworkSourceImage.value }
@@ -3302,12 +3340,13 @@ fun NowPlayingScreen(
                             durationMs = durationMs,
                             loading = versionAligning || audioVersionSwitching ||
                                 (isLoading && !scrub.scrubbing && scrub.pendingSeek == null),
-                            mixing = mixing && !scrub.scrubbing,
+                            mixing = smartMixing && !scrub.scrubbing,
                             transitionWindow = transitionWindow
                                 ?.takeIf { !scrub.scrubbing && it.end > it.start }
                                 ?.let { it.start..it.end },
                             onScrub = onScrub,
                             onScrubFinished = onScrubFinished,
+                            live = liveStream,
                         ) {
                             PlaybackQualityLabel(
                                 song = song,
@@ -3329,6 +3368,8 @@ fun NowPlayingScreen(
                             onPlayPause = onPlayPause,
                             onNext = skipNext,
                             compact = true,
+                            live = liveStream,
+                            onSeekBy = seekBy,
                         )
                     },
                 )
@@ -3348,9 +3389,13 @@ fun NowPlayingScreen(
             val versionAligning by PlayerSettings.versionAlignmentInProgress.collectAsStateWithLifecycle()
             val transitionWindow by PlayerSettings.smartTransitionWindow.collectAsStateWithLifecycle()
             val panelOpen = lyricsOpen || queueOpen
-            // Still cover only: a running clip is a TextureView, which the
-            // right-edge fade mask cannot reach, so it keeps the square sleeve.
-            val landscapeFullBleed = fullBleedArt && canvas == null
+            // Rockly Flow menumpuk blur di atas tepi, jadi canvas ikut full screen.
+            // Gaya lain memakai mask fade yang tidak menjangkau TextureView.
+            val landscapeFullBleed = if (appleDock) {
+                fullBleedArt || canvas != null
+            } else {
+                fullBleedArt && canvas == null
+            }
 
             // Where the sleeve is drawn this frame on its way to or from the mini
             // player's cover, or null when it can't be worked out.
@@ -3415,6 +3460,8 @@ fun NowPlayingScreen(
                     },
                     fullBleed = landscapeFullBleed,
                     showHandle = !hideStatusBar,
+                    seamSource = if (appleDock && landscapeFullBleed) mixWashSource else null,
+                    seamClipFrame = { if (canvas != null) canvasEdgeFrame else null },
                     background = { backgroundModifier ->
                         // The whole screen is the sheets' frost source: there is
                         // no full-bleed banner here to be it instead.
@@ -3433,7 +3480,7 @@ fun NowPlayingScreen(
                             frameGrab = canvasFrameGrab,
                             // A clip decoding behind a player on its way to the
                             // bar is work nobody sees — see [dockMoving].
-                            pausedForTransition = videoHeld || overlayOpen.value,
+                            pausedForTransition = videoHeld || overlayOpen.value || artistPopupOpen,
                             // Sama seperti sleeve portrait: klip dipadamkan halus saat
                             // mix/crossfade supaya dissolve cover di bawahnya terlihat,
                             // lalu klip lagu baru menyala kembali.
@@ -3445,6 +3492,12 @@ fun NowPlayingScreen(
                             onResumed = onClipResumed,
                             sleeveShape = if (landscapeFullBleed) ({ RectangleShape }) else landscapeArtShape,
                             fadeRightEdge = landscapeFullBleed,
+                            blurSeam = appleDock,
+                            onClipFrame = if (appleDock && canvas != null) {
+                                { frame -> canvasEdgeFrame = frame }
+                            } else {
+                                null
+                            },
                             // Let go of on the way to the mini player, whose
                             // cover sits flat in its bar.
                             shadowFraction = if (landscapeFullBleed) ({ 0f }) else dockT,
@@ -3573,12 +3626,13 @@ fun NowPlayingScreen(
                                     durationMs = durationMs,
                                     loading = versionAligning || audioVersionSwitching ||
                                         (isLoading && !scrub.scrubbing && scrub.pendingSeek == null),
-                                    mixing = mixing && !scrub.scrubbing,
+                                    mixing = smartMixing && !scrub.scrubbing,
                                     transitionWindow = transitionWindow
                                         ?.takeIf { !scrub.scrubbing && it.end > it.start }
                                         ?.let { it.start..it.end },
                                     onScrub = onScrub,
                                     onScrubFinished = onScrubFinished,
+                                    live = liveStream,
                                 ) {
                                     PlaybackQualityLabel(
                                         song = song,
@@ -3601,6 +3655,8 @@ fun NowPlayingScreen(
                                     onPlayPause = onPlayPause,
                                     onNext = skipNext,
                                     compact = compact,
+                                    live = liveStream,
+                                    onSeekBy = seekBy,
                                 )
                             },
                             volume = if (hideVolumeBar) {
@@ -3634,35 +3690,55 @@ fun NowPlayingScreen(
                                     onShare = lyricPicker.share,
                                 )
                             },
-                            romanizationToggle = {
-                                RomanizationToggleButton(
-                                    hazeState = playerHaze,
-                                    state = lyricsTranslation.romanizationState,
-                                    showingRomanization = lyricsTranslation.showingRomanization,
-                                    enabled = !lyrics.isNullOrEmpty(),
-                                    onClick = lyricsTranslation.toggleRomanization,
-                                    onProviders = { showLyricsProviders = true },
-                                    menu = globeMenu,
+                            header = {
+                                LandscapeCredits(
+                                    song = song,
+                                    signedIn = signedIn,
+                                    likeStatus = likeStatus,
+                                    showRevertCue = showRevertCue,
+                                    onToggleLike = onToggleLike,
+                                    onOpenMenu = onOpenMenu,
+                                    onOpenAlbum = onOpenAlbum,
+                                    onOpenArtist = onOpenArtist,
                                 )
                             },
-                            translationToggle = {
-                                TranslationToggleButton(
+                            menuButton = {
+                                LandscapeLyricsMenuButton(
+                                    menu = globeMenu,
+                                    loading = lyricsTranslation.translationState is LyricsTranslationUiState.Loading ||
+                                        lyricsTranslation.romanizationState is LyricsTranslationUiState.Loading,
+                                    active = lyricsTranslation.showingTranslation ||
+                                        lyricsTranslation.showingRomanization,
                                     hazeState = playerHaze,
-                                    state = lyricsTranslation.translationState,
-                                    showingTranslation = lyricsTranslation.showingTranslation,
-                                    enabled = !lyrics.isNullOrEmpty(),
-                                    onClick = lyricsTranslation.toggleTranslation,
                                 )
                             },
                             overlay = {
+                                val canTranslate = !lyrics.isNullOrEmpty()
                                 LyricsGlobeMenuHost(
                                     hazeState = playerHaze,
                                     menu = globeMenu,
                                     state = lyricsTranslation.romanizationState,
                                     showingRomanization = lyricsTranslation.showingRomanization,
-                                    enabled = !lyrics.isNullOrEmpty(),
+                                    enabled = canTranslate,
                                     onRomanize = lyricsTranslation.toggleRomanization,
                                     onProviders = { showLyricsProviders = true },
+                                    extra = listOf(
+                                        LyricsMenuEntry(
+                                            stringResource(
+                                                if (lyricsTranslation.showingTranslation) {
+                                                    Res.string.show_original_lyrics
+                                                } else {
+                                                    Res.string.translate_lyrics
+                                                },
+                                            ),
+                                            ZenithIcons.Translate,
+                                            canTranslate && lyricsTranslation.translationState !is
+                                                LyricsTranslationUiState.SameLanguage,
+                                        ) {
+                                            globeMenu.open = false
+                                            lyricsTranslation.toggleTranslation()
+                                        },
+                                    ),
                                 )
                             },
                         ) { panelModifier ->
@@ -4280,11 +4356,16 @@ fun NowPlayingScreen(
                                     )
                                 }
 
+                                // Landai dibuat melengkung (bukan linear) supaya ujung busur tidak bergaris.
+                                val maskStops = Array(13) { index ->
+                                    val t = index / 12f
+                                    (innerStop + (1f - innerStop) * t) to
+                                        Color.Black.copy(alpha = smootherStep(t))
+                                }
                                 drawRect(
                                     brush = Brush.radialGradient(
                                         0f to Color.Transparent,
-                                        innerStop to Color.Transparent,
-                                        1f to Color.Black,
+                                        *maskStops,
                                         center = Offset(left + width * 0.5f, arcCenterY),
                                         radius = r1,
                                     ),
@@ -4296,6 +4377,13 @@ fun NowPlayingScreen(
 
                                 // Akhir layer blur: masker busur sudah diterapkan, legibility tetap utuh.
                                 drawContext.canvas.restore()
+
+                                drawRect(
+                                    brush = DITHER_BRUSH,
+                                    topLeft = Offset(left, start),
+                                    size = Size(width, bottom - start),
+                                    alpha = detail,
+                                )
                             },
                     )
                 }
@@ -4347,7 +4435,7 @@ fun NowPlayingScreen(
                                 queueDragging ||
                                 (collapseStarted && !(liveCanvasPanels && (lyricsOpen || queueOpen))) ||
                                 (liveCanvasPanels && !clipFullscreen && (lyricsOpen || queueOpen) && !collapseDone) ||
-                                (overlayOpen.value && !clipFullscreen),
+                                (overlayOpen.value && !clipFullscreen) || artistPopupOpen,
                             // Spotify's 9:16 Canvas is the phone background, so it
                             // covers every edge. Other providers retain the contained
                             // portrait treatment introduced for motion cover art.
@@ -6419,7 +6507,7 @@ fun NowPlayingScreen(
                                         // for is paused from the tap, and then never
                                         // asks after its first frame of movement.
                                         pausedForTransition = lyricsOpen || queueOpen || queueDragging ||
-                                            collapseStarted || videoHeld || overlayOpen.value,
+                                            collapseStarted || videoHeld || overlayOpen.value || artistPopupOpen,
                                         // The same stand-in as the banner's clip; here
                                         // the still is drawn by the sleeve around it.
                                         presentationAlpha = { if (stillTakesOver()) 0f else clipMixFade.value },
@@ -6513,7 +6601,8 @@ fun NowPlayingScreen(
                                     } else {
                                         Modifier.doubleTapToLike(
                                             state = doubleTapLike,
-                                            enabled = signedIn || song.localUri != null,
+                                            enabled = (signedIn || song.localUri != null) &&
+                                                !song.videoId.startsWith("radio:"),
                                         ) {
                                             // Hanya menyukai: ketuk dua kali pada lagu yang
                                             // sudah disukai tidak membatalkannya.
@@ -6802,8 +6891,15 @@ fun NowPlayingScreen(
                                                 null
                                             },
                                             badgeWidth = com.music.zenith.ui.components.explicitBadgeSide(),
+                                            badgeLeading = queueOpen,
                                             onOverflowChange = { titleOverflowing = it },
-                                            modifier = Modifier.opensPage(shown.albumId, onOpenAlbum),
+                                            modifier = Modifier.opensArtistPopup(
+                                                credit = remember(shown.artist, shown.artists, shown.artistId) {
+                                                    artistCredits(shown.artist, shown.artists, shown.artistId)
+                                                        .firstOrNull()
+                                                },
+                                                onOpenArtist = onOpenArtist,
+                                            ),
                                         )
                                         ArtistCreditsMarquee(
                                             text = shown.artist,
@@ -6831,7 +6927,7 @@ fun NowPlayingScreen(
                             // there's no account to record it against — except on a
                             // local file or a finished download, whose star is the
                             // device's own Liked playlist and needs no account.
-                            if (signedIn || song.localUri != null) {
+                            if ((signedIn || song.localUri != null) && !song.videoId.startsWith("radio:")) {
                                 val liked = likeStatus == LikeStatus.LIKE
                                 CircleGlyph(
                                     icon = if (liked) ZenithIcons.StarFilled else ZenithIcons.Star,
@@ -7223,12 +7319,13 @@ Spacer(Modifier.width(12.dp))
                                         shown = shown,
                                         durationMs = durationMs,
                                         loading = versionSwitching,
-                                        mixing = mixing && !scrub.scrubbing,
+                                        mixing = smartMixing && !scrub.scrubbing,
                                         transitionWindow = miniTransitionWindow
                                             ?.takeIf { !scrub.scrubbing && it.end > it.start }
                                             ?.let { it.start..it.end },
                                         onScrub = onScrub,
                                         onScrubFinished = onScrubFinished,
+                                        live = liveStream,
                                     ) {
                                         PlaybackQualityLabel(
                                             song = song,
@@ -7353,7 +7450,7 @@ Spacer(Modifier.width(12.dp))
                         shown = shown,
                         durationMs = durationMs,
                         loading = versionSwitching,
-                        mixing = mixing && !scrub.scrubbing,
+                        mixing = smartMixing && !scrub.scrubbing,
                         // Hidden while scrubbing: the planner is still describing
                         // where the transition *would* be, and a marker sitting under
                         // a finger that is moving the playhead invites reading it as
@@ -7363,6 +7460,7 @@ Spacer(Modifier.width(12.dp))
                             ?.let { it.start..it.end },
                         onScrub = onScrub,
                         onScrubFinished = onScrubFinished,
+                        live = liveStream,
                     ) {
                         PlaybackQualityLabel(
                             song = song,
@@ -7394,6 +7492,8 @@ Spacer(Modifier.width(12.dp))
                         onPrevious = skipPrevious,
                         onPlayPause = onPlayPause,
                         onNext = skipNext,
+                        live = liveStream,
+                        onSeekBy = seekBy,
                     )
 
                     // Keep the volume slot's full footprint when its contents are

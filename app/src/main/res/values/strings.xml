@@ -24,6 +24,8 @@
     <string name="home">Home</string>
     <string name="play">Play</string>
     <string name="explore">New</string>
+    <string name="radio">Radio</string>
+    <string name="radio_unavailable">Couldn\'t load radio stations</string>
     <string name="listen_now">Listen Now</string>
     <string name="downloads">Downloads</string>
     <string name="downloaded_songs">Downloaded songs</string>
@@ -208,6 +210,7 @@
     <string name="work_out_genres">Work out genres</string>
     <string name="export_data">Export data</string>
     <string name="export_data_subtitle">Settings and listening history, as one JSON file</string>
+
     <string name="import_data">Import data</string>
     <string name="import_data_subtitle">Replaces the settings and history on this device</string>
     <string name="import_backup_title">Import a backup?</string>
@@ -440,7 +443,10 @@
     <string name="clear_image_cache_title">Clear image cache?</string>
     <string name="clear_image_cache_warning">All stored album artwork will be deleted. It will be downloaded again when needed.</string>
     <string name="show_listen_together_tab">Show Listen Together tab</string>
-    <string name="show_listen_together_tab_subtitle">Adds a Together tab to the navigation bar, right of Explore</string>
+    <string name="show_listen_together_tab_subtitle">Adds a Together tab to the navigation bar, right of Explore. Only one of the Radio and Together tabs can be on</string>
+    <string name="experimental">Experimental</string>
+    <string name="show_radio_tab">Show Radio tab</string>
+    <string name="show_radio_tab_subtitle">Adds a Radio tab to the navigation bar. Only one of the Radio and Together tabs can be on</string>
     <string name="search_tab_separate">Separate Search tab</string>
     <string name="search_tab_separate_subtitle">On, Search is a separate circle beside the tab bar. Off, it is one of the four tabs in the bar, like iOS</string>
     <string name="show_listen_together_button_subtitle">Off, the player shows only the audio output button between lyrics and the queue</string>
@@ -496,6 +502,16 @@
     <string name="glass_clarity_clear">Clear</string>
     <string name="glass_clarity_balanced">Balanced</string>
     <string name="glass_clarity_frosted">Frosted</string>
+    <string name="glass_section_popup">Popup glass</string>
+    <string name="glass_popup_edit_dark">Edit dark mode</string>
+    <string name="glass_popup_editing_light">Now editing the light mode preset</string>
+    <string name="glass_popup_editing_dark">Now editing the dark mode preset</string>
+    <string name="glass_footer_popup">Applies to menus and popups only. The navigation bar is not affected.</string>
+    <string name="glass_popup_clarity">Popup clarity</string>
+    <string name="glass_popup_blur">Popup blur</string>
+    <string name="glass_popup_tint">Popup tint</string>
+    <string name="glass_popup_shade">Popup darkness</string>
+    <string name="glass_popup_reset">Reset popup glass</string>
     <string name="glass_settings">Liquid Glass settings</string>
     <string name="glass_settings_subtitle">Blur, refraction, rainbow edge, tint, shadow and more</string>
     <string name="glass_enable_hint">Turn on Liquid Glass to use these settings.</string>
@@ -634,6 +650,10 @@
     <string name="pause_on_zero_volume_subtitle">Automatically pauses playback when the media volume is turned all the way down</string>
     <string name="hide_status_bar_in_player">Hide status bar in player</string>
     <string name="hide_status_bar_in_player_subtitle">Hides the clock, battery and notification icons while the main player is open</string>
+    <string name="keep_screen_on">Keep screen on</string>
+    <string name="keep_screen_on_subtitle">Keeps the screen awake while Now Playing is open; your device timeout stays unchanged</string>
+    <string name="auto_play_on_bluetooth_connection">Auto-play on Bluetooth connection</string>
+    <string name="auto_play_on_bluetooth_connection_subtitle">Resumes playback when Bluetooth headphones or a speaker connect, unless you paused it yourself</string>
     <string name="hide_song_status">Hide Song Status</string>
     <string name="show_queue_history">Show queue history</string>
     <string name="show_queue_history_subtitle">Show up to 25 previously played songs above Now playing in the queue</string>
@@ -852,6 +872,8 @@
     <string name="recent_single">Recent Single</string>
     <string name="recent_ep">Recent EP</string>
     <string name="about_album">About the album</string>
+    <string name="artist_stat_listeners">Monthly listeners</string>
+    <string name="artist_stat_subscribers">Subscribers</string>
     <string name="nothing_matches">Nothing here matches “%1$s”</string>
     <string name="close_search">Close search</string>
     <string name="less">Less</string>
@@ -1411,6 +1433,16 @@
     <string name="blur_unfocused_lyrics_subtitle">Keeps the spotlight on the current line</string>
 
     <string name="liquid_flow">LiquidFlow</string>
+    <string name="glow_wave">Lumina</string>
+    <string name="keep_video_mode">Keep video mode</string>
+    <string name="keep_video_mode_subtitle">Play the next songs as video too. Uses more data</string>
+    <string name="artist_page_dark">Dark artist pages</string>
+    <string name="artist_page_dark_subtitle">Keep artist pages dark in light mode</string>
+    <string name="lyric_effects">Lyric effects</string>
+    <string name="lyric_effects_default">Default</string>
+    <string name="lumina_flow">Lumina Flow</string>
+    <string name="lumina_flow_subtitle">LiquidFlow letter motion with Lumina glow and focus</string>
+    <string name="glow_wave_subtitle">Held words swell and glow, adapted from Morphe</string>
 
     <string name="liquid_flow_subtitle">Smooth word sweep with the Motion lyric effect. Off uses the default lyric effect</string>
     <string name="lyrics_sparkle">Lyric sparkle</string>

@@ -44,6 +44,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.ImageBitmap
 import com.music.zenith.ui.player.CanvasFrameGrab
+import com.music.zenith.ui.player.PlayerSettings
+import com.music.zenith.ui.player.heroProgressiveBlurEffect
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.delay
 import androidx.compose.runtime.withFrameNanos
 import kotlin.math.exp
@@ -749,6 +752,9 @@ private fun FlightLayer(flight: Flight) {
     val sidePx = cardSide.coerceAtLeast(1f)
     val sideDp = with(LocalDensity.current) { sidePx.toDp() }
     val wash = if (flight.reverse) flight.fromWash else CoverFlightState.targetWash
+    // Hanya halaman foto (punya wash) yang memakai blur bertahap.
+    val reduceBlur by PlayerSettings.reduceDynamicBlur.collectAsStateWithLifecycle()
+    val blurFlight = wash != Color.Unspecified && !reduceBlur
     // The frame at progress p: from where it started to the (trailing) destination,
     // landing exactly on the real one at the very end.
     val rectAt = { p: Float ->
@@ -793,6 +799,27 @@ private fun FlightLayer(flight: Flight) {
                 // Gambar terbang tetap utuh selama di udara; hanya memudar
                 // setelah mendarat (lihat [fade]), bukan bersilang dengan kartu.
                 alpha = fade.value
+            }
+            // On washed pages the foot turns transparent as the cover lands, so the
+            // hero's blur tail and the buttons under it carry on without a hard edge.
+            .graphicsLayer {
+                if (wash != Color.Unspecified) compositingStrategy = CompositingStrategy.Offscreen
+            }
+            .drawWithContent {
+                drawContent()
+                if (wash != Color.Unspecified) {
+                    val a = if (flight.reverse) flight.settled * (1f - progress.value) else progress.value
+                    drawRect(
+                        Brush.verticalGradient(
+                            0.62f to Color.Black,
+                            0.75f to Color.Black.copy(alpha = 1f - 0.15f * a),
+                            0.87f to Color.Black.copy(alpha = 1f - 0.65f * a),
+                            0.95f to Color.Black.copy(alpha = 1f - 0.93f * a),
+                            1.00f to Color.Black.copy(alpha = 1f - a),
+                        ),
+                        blendMode = BlendMode.DstIn,
+                    )
+                }
             },
         // The picture is a square of the card's size inside a frame that grows
         // past it: left to the corner it sat up-left of the frame's centre and
@@ -823,6 +850,26 @@ private fun FlightLayer(flight: Flight) {
                     )
                 }
             }
+        Box(
+            Modifier
+                .matchParentSize()
+                .graphicsLayer {
+                    if (blurFlight) {
+                        val p = progress.value
+                        val strength = if (flight.reverse) flight.settled * (1f - p) else p
+                        compositingStrategy = CompositingStrategy.Offscreen
+                        clip = true
+                        renderEffect = heroProgressiveBlurEffect(
+                            size.width,
+                            size.height,
+                            size.height,
+                            this,
+                            strength,
+                        )
+                    }
+                },
+            contentAlignment = Alignment.Center,
+        ) {
         val frame = flight.frame
         if (frame != null) {
             // The frame the clip was showing when the cover took off, not the
@@ -851,6 +898,7 @@ private fun FlightLayer(flight: Flight) {
                 modifier = pictureModifier,
             )
         }
+        }
         if (wash != Color.Unspecified) {
             Box(
                 Modifier
@@ -859,9 +907,9 @@ private fun FlightLayer(flight: Flight) {
                         val a = if (flight.reverse) flight.settled * (1f - progress.value) else progress.value
                         drawRect(
                             Brush.verticalGradient(
-                                0.45f to Color.Transparent,
-                                0.65f to wash.copy(alpha = 0.30f),
-                                0.82f to wash.copy(alpha = 0.72f),
+                                (if (blurFlight) 0.62f else 0.45f) to Color.Transparent,
+                                (if (blurFlight) 0.74f else 0.65f) to wash.copy(alpha = 0.30f),
+                                (if (blurFlight) 0.87f else 0.82f) to wash.copy(alpha = 0.72f),
                                 0.94f to wash.copy(alpha = 0.95f),
                                 1.00f to wash,
                             ),

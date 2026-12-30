@@ -34,9 +34,12 @@ import com.music.zenith.data.settings.AppSettings
 import androidx.compose.foundation.gestures.detectTapGestures
 import com.music.zenith.ui.components.IosSlider
 import com.music.zenith.ui.components.IosSwitch
+import com.music.zenith.ui.components.popupShade
 import com.music.zenith.ui.components.LocalLiquidGlassEnabled
 import com.music.zenith.ui.components.isGlassSupported
 import com.music.zenith.ui.components.liquidGlass
+import com.music.zenith.ui.components.popupGlassClarity
+import com.music.zenith.ui.components.popupGlassCustom
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -58,6 +61,8 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
@@ -101,7 +106,39 @@ internal data class AlbumCustom(
     val y: Float = 0f,
     val iconColor: Int? = null,
     val pageColor: Int? = null,
+    /** A video the listener uploaded to play in the album header in place of the cover. */
+    val video: String? = null,
+    val videoScale: Float = 1f,
+    val videoX: Float = 0f,
+    val videoY: Float = 0f,
+    /** Subtle tilt parallax on the logo; [logoFlip] moves it with the tilt instead of against it. */
+    val logo3d: Boolean = false,
+    val logoFlip: Boolean = false,
 )
+
+private val LOGO_PARALLAX_X = 10.dp
+private const val LOGO_PARALLAX_Z = 0.05f
+
+/** Hard-coded on purpose: only sideways movement and a slight push towards the viewer. */
+@Composable
+internal fun Modifier.logoParallax(data: AlbumCustom?): Modifier {
+    val reduce by AppSettings.reduceAnimation.collectAsStateWithLifecycle()
+    val on = data?.logo3d == true && !reduce
+    val tilt = rememberTilt(on)
+    if (!on) return this
+    val direction = if (data?.logoFlip == true) 1f else -1f
+    return graphicsLayer {
+        val (tx, ty) = tilt.value
+        translationX = direction * tx * LOGO_PARALLAX_X.toPx()
+        val zoom = 1f + kotlin.math.hypot(tx, ty).coerceAtMost(1f) * LOGO_PARALLAX_Z
+        scaleX = zoom
+        scaleY = zoom
+    }
+}
+
+/** Carries the uploaded header video and its placement over to another design. */
+internal fun AlbumCustom.keepingVideoOf(o: AlbumCustom) =
+    copy(video = o.video, videoScale = o.videoScale, videoX = o.videoX, videoY = o.videoY)
 
 /** A logo kept in the library folder, with the settings it was saved with. */
 internal data class SavedLogo(
@@ -151,12 +188,18 @@ object AlbumCustomizer {
         if (library.none { it.album == id }) return false
         val current = saved[id] ?: AlbumCustom()
         val currentName = current.logo?.let { File(it).name }
-        val first = if (current.logo == null) current else AlbumCustom()
+        val first = if (current.logo == null) {
+            current
+        } else {
+            AlbumCustom(logo3d = current.logo3d, logoFlip = current.logoFlip).keepingVideoOf(current)
+        }
         val logos = library.filter { it.album == id }.map { e ->
             if (File(e.path).name == currentName) {
                 current
             } else {
                 AlbumCustom(e.path, e.removeBg, e.strength, e.scale, e.x, e.y, e.iconColor, e.pageColor)
+                    .keepingVideoOf(current)
+                    .copy(logo3d = current.logo3d, logoFlip = current.logoFlip)
             }
         }
         val items = listOf(first) + logos
@@ -189,6 +232,12 @@ object AlbumCustomizer {
                     y = o.optDouble("y", 0.0).toFloat(),
                     iconColor = if (o.has("icon")) o.getInt("icon") else null,
                     pageColor = if (o.has("page")) o.getInt("page") else null,
+                    video = o.optString("video").takeIf { it.isNotBlank() && File(it).isFile },
+                    logo3d = o.optBoolean("logo3d"),
+                    logoFlip = o.optBoolean("logoFlip"),
+                    videoScale = o.optDouble("vScale", 1.0).toFloat(),
+                    videoX = o.optDouble("vX", 0.0).toFloat(),
+                    videoY = o.optDouble("vY", 0.0).toFloat(),
                 )
             }
         }
@@ -234,12 +283,14 @@ object AlbumCustomizer {
     }
 
     internal fun cancel(context: Context) {
+        editingId?.let { ParallaxStore.discard(context, it) }
         editingId = null
         clean(context)
     }
 
     internal fun save(context: Context) {
         val id = editingId ?: return
+        ParallaxStore.commit(context, id)
         val d = draft.let { cur -> cur.logo?.let { cur.copy(logo = keepLogo(context, it, cur, id)) } ?: cur }
         val editor = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
         if (d == AlbumCustom()) {
@@ -256,6 +307,13 @@ object AlbumCustomizer {
             d.logo?.let { o.put("logo", it) }
             d.iconColor?.let { o.put("icon", it) }
             d.pageColor?.let { o.put("page", it) }
+            o.put("logo3d", d.logo3d).put("logoFlip", d.logoFlip)
+            d.video?.let {
+                o.put("video", it)
+                    .put("vScale", d.videoScale.toDouble())
+                    .put("vX", d.videoX.toDouble())
+                    .put("vY", d.videoY.toDouble())
+            }
             editor.putString(id, o.toString())
         }
         editor.apply()
@@ -352,6 +410,8 @@ object AlbumCustomizer {
         dir(context).listFiles()?.forEach { if (it.absolutePath !in used) it.delete() }
         val kept = used + library.map { it.path }
         libDir(context).listFiles()?.forEach { if (it.absolutePath !in kept) it.delete() }
+        val usedVideos = saved.values.mapNotNull { it.video }.toSet()
+        videoDir(context).listFiles()?.forEach { if (it.absolutePath !in usedVideos) it.delete() }
     }
 
     internal suspend fun importLogo(context: Context, uri: Uri): String? = withContext(Dispatchers.IO) {
@@ -370,10 +430,41 @@ object AlbumCustomizer {
         }.getOrNull()
     }
 
+    private const val VIDEO_MAX_BYTES = 5L * 1024 * 1024
+
+    private fun videoDir(context: Context) = File(context.filesDir, "album_video").apply { mkdirs() }
+
+    /** Copies a picked video into app storage so it keeps playing after the picker's access ends. Null if it failed or is over the size cap. */
+    internal suspend fun importVideo(context: Context, uri: Uri): String? = withContext(Dispatchers.IO) {
+        val file = File(videoDir(context), "${UUID.randomUUID()}.mp4")
+        runCatching {
+            var total = 0L
+            val input = context.contentResolver.openInputStream(uri)
+                ?: throw java.io.IOException("Cannot open video")
+            input.use { src ->
+                file.outputStream().use { out ->
+                    val buffer = ByteArray(64 * 1024)
+                    while (true) {
+                        val n = src.read(buffer)
+                        if (n < 0) break
+                        total += n
+                        if (total > VIDEO_MAX_BYTES) throw java.io.IOException("Video too large")
+                        out.write(buffer, 0, n)
+                    }
+                }
+            }
+            file.absolutePath
+        }.getOrElse {
+            file.delete()
+            null
+        }
+    }
+
     private const val DESIGN_FORMAT = "zenith-album-design"
     private const val DESIGN_VERSION = 1
     private const val DESIGN_JSON = "design.json"
     private const val DESIGN_LOGO = "logo.png"
+    private const val DESIGN_VIDEO = "video.mp4"
     private const val DESIGN_MAX_JSON = 64 * 1024
     private const val DESIGN_MAX_LOGO = 8 * 1024 * 1024
     private const val DESIGN_MAX_PIXELS = 64_000_000L
@@ -383,6 +474,7 @@ object AlbumCustomizer {
         withContext(Dispatchers.IO) {
             runCatching {
                 val logoFile = d.logo?.let { File(it) }?.takeIf { it.isFile }
+                val videoFile = d.video?.let { File(it) }?.takeIf { it.isFile }
                 val json = JSONObject()
                     .put("format", DESIGN_FORMAT)
                     .put("version", DESIGN_VERSION)
@@ -392,8 +484,16 @@ object AlbumCustomizer {
                     .put("scale", d.scale.toDouble())
                     .put("x", d.x.toDouble())
                     .put("y", d.y.toDouble())
+                    .put("logo3d", d.logo3d)
+                    .put("logoFlip", d.logoFlip)
                 d.iconColor?.let { json.put("icon", it) }
                 d.pageColor?.let { json.put("page", it) }
+                json.put("hasVideo", videoFile != null)
+                if (videoFile != null) {
+                    json.put("vScale", d.videoScale.toDouble())
+                        .put("vX", d.videoX.toDouble())
+                        .put("vY", d.videoY.toDouble())
+                }
                 val out = context.contentResolver.openOutputStream(uri) ?: return@runCatching false
                 java.util.zip.ZipOutputStream(out.buffered()).use { zip ->
                     zip.putNextEntry(java.util.zip.ZipEntry(DESIGN_JSON))
@@ -404,6 +504,12 @@ object AlbumCustomizer {
                         f.inputStream().use { input -> input.copyTo(zip) }
                         zip.closeEntry()
                     }
+                    videoFile?.let { f ->
+                        zip.putNextEntry(java.util.zip.ZipEntry(DESIGN_VIDEO))
+                        f.inputStream().use { input -> input.copyTo(zip) }
+                        zip.closeEntry()
+                    }
+                    editingId?.let { ParallaxStore.export(context, it, zip) }
                 }
                 true
             }.getOrDefault(false)
@@ -438,6 +544,9 @@ object AlbumCustomizer {
             runCatching {
                 var json: JSONObject? = null
                 var logoBytes: ByteArray? = null
+                var videoBytes: ByteArray? = null
+                var parallaxJson: String? = null
+                val parallaxPaths = mutableMapOf<String, String>()
                 val input = context.contentResolver.openInputStream(uri) ?: return@runCatching null
                 java.util.zip.ZipInputStream(input.buffered()).use { zip ->
                     while (true) {
@@ -445,6 +554,15 @@ object AlbumCustomizer {
                         when (entry.name) {
                             DESIGN_JSON -> json = JSONObject(String(readCapped(zip, DESIGN_MAX_JSON), Charsets.UTF_8))
                             DESIGN_LOGO -> logoBytes = readCapped(zip, DESIGN_MAX_LOGO)
+                            DESIGN_VIDEO -> videoBytes = readCapped(zip, VIDEO_MAX_BYTES.toInt())
+                            else -> editingId?.let { id ->
+                                if (ParallaxStore.isManifest(entry.name)) {
+                                    parallaxJson = String(readCapped(zip, DESIGN_MAX_JSON), Charsets.UTF_8)
+                                } else if (entry.name in ParallaxStore.entryNames) {
+                                    parallaxPaths[entry.name] =
+                                        ParallaxStore.unpack(context, id, readCapped(zip, DESIGN_MAX_LOGO))
+                                }
+                            }
                         }
                         zip.closeEntry()
                     }
@@ -470,6 +588,15 @@ object AlbumCustomizer {
                 } else {
                     null
                 }
+                val vBytes = videoBytes
+                val videoPath = if (o.optBoolean("hasVideo") && vBytes != null && vBytes.isNotEmpty()) {
+                    val file = File(videoDir(context), "${UUID.randomUUID()}.mp4")
+                    file.writeBytes(vBytes)
+                    file.absolutePath
+                } else {
+                    null
+                }
+                editingId?.let { id -> parallaxJson?.let { ParallaxStore.stage(id, it, parallaxPaths) } }
                 AlbumCustom(
                     logo = logoPath,
                     removeBg = o.optBoolean("removeBg", true),
@@ -479,6 +606,12 @@ object AlbumCustomizer {
                     y = o.optDouble("y", 0.0).toFloat().coerceIn(-460f, 140f),
                     iconColor = if (o.has("icon")) o.getInt("icon") else null,
                     pageColor = if (o.has("page")) o.getInt("page") else null,
+                    video = videoPath,
+                    logo3d = o.optBoolean("logo3d"),
+                    logoFlip = o.optBoolean("logoFlip"),
+                    videoScale = o.optDouble("vScale", 1.0).toFloat().coerceIn(0.5f, 3f),
+                    videoX = o.optDouble("vX", 0.0).toFloat().coerceIn(-200f, 200f),
+                    videoY = o.optDouble("vY", 0.0).toFloat().coerceIn(-300f, 300f),
                 )
             }.getOrNull()
         }
@@ -1014,6 +1147,7 @@ internal fun CustomAlbumLogo(
                 modifier = Modifier
                     .fillMaxWidth(0.7f)
                     .fillMaxHeight()
+                    .logoParallax(data)
                     .graphicsLayer {
                         scaleX = data.scale
                         scaleY = data.scale
@@ -1026,10 +1160,12 @@ internal fun CustomAlbumLogo(
     }
 }
 
-/** "Positions" -> "Positions.zenithdesign", with characters a file name can't hold dropped. */
-private fun designFileName(title: String): String {
+/** "Positions" -> "Positions.zenithdesign", or "Positions [3D].zenithdesign" when the 3D effect is used. */
+private fun designFileName(context: android.content.Context, id: String, title: String): String {
     val clean = title.replace(Regex("[\\\\/:*?\"<>|\\p{Cntrl}]"), "").trim().take(60).trim()
-    return "${clean.ifEmpty { "album-design" }}.zenithdesign"
+    val parallax = ParallaxStore.get(context, id)
+    val tag = if (parallax.on && parallax.layers.isNotEmpty()) " [3D]" else ""
+    return "${clean.ifEmpty { "album-design" }}$tag.zenithdesign"
 }
 
 @Composable
@@ -1052,6 +1188,30 @@ internal fun AlbumCustomizerHost(browseId: String, title: String = "") {
             }
         }
     }
+    var importingVideo by remember { mutableStateOf(false) }
+    val videoPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        if (uri != null) {
+            scope.launch {
+                importingVideo = true
+                val path = AlbumCustomizer.importVideo(context, uri)
+                importingVideo = false
+                if (path != null) {
+                    AlbumCustomizer.draft = AlbumCustomizer.draft.copy(
+                        video = path,
+                        videoScale = 1f,
+                        videoX = 0f,
+                        videoY = 0f,
+                    )
+                } else {
+                    android.widget.Toast.makeText(
+                        context,
+                        "Could not import video (max 5 MB)",
+                        android.widget.Toast.LENGTH_SHORT,
+                    ).show()
+                }
+            }
+        }
+    }
     val exporter = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/octet-stream"),
     ) { uri ->
@@ -1070,7 +1230,10 @@ internal fun AlbumCustomizerHost(browseId: String, title: String = "") {
         if (uri != null) {
             scope.launch {
                 val design = AlbumCustomizer.importDesign(context, uri)
-                if (design != null) AlbumCustomizer.draft = design
+                if (design != null) {
+                    AlbumCustomizer.draft =
+                        if (design.video != null) design else design.keepingVideoOf(AlbumCustomizer.draft)
+                }
                 android.widget.Toast.makeText(
                     context,
                     if (design != null) "Design imported" else "Not a valid Zenith design file",
@@ -1080,7 +1243,21 @@ internal fun AlbumCustomizerHost(browseId: String, title: String = "") {
         }
     }
     BackHandler { AlbumCustomizer.cancel(context) }
+    var edit3d by remember { mutableStateOf(false) }
+    if (edit3d) ParallaxEditor(browseId) { edit3d = false }
+    var askReset by remember { mutableStateOf(false) }
+    if (askReset) {
+        ResetDesignDialog(
+            onConfirm = {
+                AlbumCustomizer.draft = AlbumCustom()
+                ParallaxStore.reset(browseId)
+                askReset = false
+            },
+            onDismiss = { askReset = false },
+        )
+    }
     var tab by remember { mutableIntStateOf(0) }
+    var showFile by remember { mutableStateOf(false) }
     var hidden by remember { mutableStateOf(false) }
     val panel: @Composable () -> Unit = {
         Box(Modifier.fillMaxSize().zIndex(1f), contentAlignment = Alignment.BottomEnd) {
@@ -1110,7 +1287,12 @@ internal fun AlbumCustomizerHost(browseId: String, title: String = "") {
                 }
                 .then(
                     if (glassOn()) {
-                        Modifier.liquidGlass(shape, surfaceTint = Color.Black.copy(alpha = 0.45f))
+                        Modifier.liquidGlass(
+                            shape,
+                            surfaceTint = Color.Black.copy(alpha = 0.45f),
+                            clarityOverride = popupGlassClarity(),
+                            customOverride = popupGlassCustom(),
+                        )
                     } else {
                         Modifier
                             .background(Color(0xE61C1C1E), shape)
@@ -1118,6 +1300,7 @@ internal fun AlbumCustomizerHost(browseId: String, title: String = "") {
                     },
                 )
                 .clip(shape)
+                .popupShade()
                 .pointerInput(Unit) { detectTapGestures { } }
                 .animateContentSize(
                     animationSpec = if (reduce) snap() else spring(dampingRatio = 0.85f, stiffness = 380f),
@@ -1138,31 +1321,50 @@ internal fun AlbumCustomizerHost(browseId: String, title: String = "") {
                 .padding(horizontal = 16.dp, vertical = 10.dp),
         ) {
             if (jellyEnabled) JellyHandle(jelly)
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-                listOf("Logo", "Icon color", "Page color").forEachIndexed { index, label ->
-                    Text(
-                        text = label,
-                        color = Color.White,
-                        fontSize = 13.sp,
-                        modifier = Modifier
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(top = 4.dp, bottom = 6.dp)
+                    .clip(CircleShape)
+                    .background(Color.White.copy(alpha = 0.08f))
+                    .padding(3.dp),
+            ) {
+                listOf("Logo", "Icon color", "Page color", "Canvas").forEachIndexed { index, label ->
+                    Box(
+                        Modifier
+                            .weight(1f)
                             .clip(CircleShape)
-                            .background(Color.White.copy(alpha = if (tab == index) 0.18f else 0f))
+                            .background(Color.White.copy(alpha = if (tab == index) 0.24f else 0f))
                             .clickable { tab = index }
-                            .padding(horizontal = 14.dp, vertical = 8.dp),
-                    )
+                            .padding(vertical = 8.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = label,
+                            color = Color.White,
+                            fontSize = 12.5.sp,
+                            maxLines = 1,
+                            fontWeight = if (tab == index) {
+                                androidx.compose.ui.text.font.FontWeight.Medium
+                            } else {
+                                androidx.compose.ui.text.font.FontWeight.Normal
+                            },
+                        )
+                    }
                 }
             }
             when (tab) {
                 0 -> {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-                        TextButton(colors = panelButtonColors(), onClick = {
+                        PanelPill(onClick = {
                             picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
                         }) { Text(if (d.logo == null) "Choose logo" else "Change logo") }
                         if (d.logo != null) {
-                            TextButton(colors = panelButtonColors(), onClick = { AlbumCustomizer.draft = d.copy(logo = null) }) { Text("Remove logo") }
+                            PanelPill(onClick = { AlbumCustomizer.draft = d.copy(logo = null) }) { Text("Remove logo") }
                         }
                     }
                     SavedLogoRow(d)
+                    LogoMotionRow(d)
                     if (d.logo != null) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text("Auto remove background", color = Color.White, fontSize = 13.sp, modifier = Modifier.weight(1f))
@@ -1174,32 +1376,75 @@ internal fun AlbumCustomizerHost(browseId: String, title: String = "") {
                         }
                         if (d.removeBg) {
                             var strength by remember(d.logo, d.strength) { mutableFloatStateOf(d.strength) }
-                            CustomSlider("Strength", strength, 0f..1f, { strength = it }) {
+                            CustomSlider("Strength", strength, 0f..1f, { strength = it }, valueLabel = "${(strength * 100).roundToInt()}%") {
                                 AlbumCustomizer.draft = AlbumCustomizer.draft.copy(strength = strength)
                             }
                         }
-                        CustomSlider("Size", d.scale, 0.3f..4f, { AlbumCustomizer.draft = d.copy(scale = it) })
-                        CustomSlider("X", d.x, -240f..240f, { AlbumCustomizer.draft = d.copy(x = it) })
-                        CustomSlider("Y", d.y, -460f..140f, { AlbumCustomizer.draft = d.copy(y = it) })
+                        CustomSlider(
+                            "Size", d.scale, 0.3f..4f, { AlbumCustomizer.draft = d.copy(scale = it) },
+                            valueLabel = String.format(java.util.Locale.US, "%.2f×", d.scale),
+                        )
+                        PositionSlider("X", d.x, -240f..240f) { AlbumCustomizer.draft = d.copy(x = it) }
+                        PositionSlider("Y", d.y, -460f..140f) { AlbumCustomizer.draft = d.copy(y = it) }
                     }
                 }
                 1 -> ColorEditor(d.iconColor) { AlbumCustomizer.draft = AlbumCustomizer.draft.copy(iconColor = it) }
+                3 -> {
+                    Row(
+                        Modifier.fillMaxWidth().padding(top = 8.dp),
+                        horizontalArrangement = Arrangement.SpaceEvenly,
+                    ) {
+                        PanelPill(onClick = {
+                            videoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly))
+                        }) { Text(if (d.video == null) "Choose video" else "Change video") }
+                        if (d.video != null) {
+                            PanelPill(onClick = {
+                                AlbumCustomizer.draft = d.copy(video = null, videoScale = 1f, videoX = 0f, videoY = 0f)
+                            }) { Text("Remove video") }
+                        }
+                    }
+                    val canvasOn by AppSettings.animatedCanvas.collectAsStateWithLifecycle()
+                    Text(
+                        text = when {
+                            importingVideo -> "Importing video…"
+                            !canvasOn -> "Animated canvas is off in Settings, so the video is hidden."
+                            else -> "Plays in the album header in place of the cover. Max 5 MB."
+                        },
+                        color = Color.White.copy(alpha = 0.7f),
+                        fontSize = 12.sp,
+                        modifier = Modifier.padding(top = 6.dp, bottom = 4.dp),
+                    )
+                    if (d.video != null) {
+                        CustomSlider(
+                            "Zoom", d.videoScale, 0.5f..3f, { AlbumCustomizer.draft = d.copy(videoScale = it) },
+                            valueLabel = String.format(java.util.Locale.US, "%.2f×", d.videoScale),
+                        )
+                        PositionSlider("X", d.videoX, -200f..200f) { AlbumCustomizer.draft = d.copy(videoX = it) }
+                        PositionSlider("Y", d.videoY, -300f..300f) { AlbumCustomizer.draft = d.copy(videoY = it) }
+                        Row(Modifier.fillMaxWidth().padding(top = 4.dp), horizontalArrangement = Arrangement.Center) {
+                            PanelPill(onClick = {
+                                AlbumCustomizer.draft = d.copy(videoScale = 1f, videoX = 0f, videoY = 0f)
+                            }) { Text("Reset position") }
+                        }
+                    }
+                }
                 else -> ColorEditor(d.pageColor) { AlbumCustomizer.draft = AlbumCustomizer.draft.copy(pageColor = it) }
             }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-                TextButton(
-                    colors = panelButtonColors(),
+            if (showFile) Row(Modifier.fillMaxWidth().padding(top = 10.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
+                PanelPill(
                     onClick = { importer.launch(arrayOf("*/*")) },
                 ) { Text("Import") }
-                TextButton(
-                    colors = panelButtonColors(),
-                    onClick = { exporter.launch(designFileName(title)) },
+                PanelPill(
+                    onClick = { exporter.launch(designFileName(context, browseId, title)) },
                 ) { Text("Export") }
-                TextButton(
-                    colors = panelButtonColors(),
+                PanelPill(
                     onClick = {
                         scope.launch {
-                            val ok = AlbumCustomizer.shareDesign(context, AlbumCustomizer.draft, designFileName(title))
+                            val ok = AlbumCustomizer.shareDesign(
+                                context,
+                                AlbumCustomizer.draft,
+                                designFileName(context, browseId, title),
+                            )
                             if (!ok) {
                                 android.widget.Toast.makeText(
                                     context,
@@ -1211,15 +1456,36 @@ internal fun AlbumCustomizerHost(browseId: String, title: String = "") {
                     },
                 ) { Text("Share") }
             }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Row {
-                    TextButton(colors = panelButtonColors(), onClick = { AlbumCustomizer.draft = AlbumCustom() }) { Text("Reset") }
-                    TextButton(colors = panelButtonColors(), onClick = { hidden = true }) { Text("Hide") }
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(top = 12.dp)
+                    .height(0.5.dp)
+                    .background(Color.White.copy(alpha = 0.14f)),
+            )
+            Row(
+                Modifier.fillMaxWidth().padding(top = 10.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                PanelPill(onClick = { askReset = true }, subtle = true) { Text("Reset") }
+                PanelPill(onClick = { hidden = true }, subtle = true) { Text("Hide") }
+                PanelPill(onClick = { edit3d = true }, subtle = true) { Text("3D") }
+                PanelPill(onClick = { showFile = !showFile }, subtle = true) {
+                    Text(if (showFile) "File ▴" else "File ▾")
                 }
-                Row {
-                    TextButton(colors = panelButtonColors(), onClick = { AlbumCustomizer.cancel(context) }) { Text("Cancel") }
-                    TextButton(colors = panelButtonColors(), onClick = { AlbumCustomizer.save(context) }) { Text("Save") }
+            }
+            Row(
+                Modifier.fillMaxWidth().padding(top = 10.dp, bottom = 2.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                PanelPill(onClick = { AlbumCustomizer.cancel(context) }, modifier = Modifier.weight(1f)) {
+                    Text("Cancel")
                 }
+                PanelPill(
+                    onClick = { AlbumCustomizer.save(context) },
+                    modifier = Modifier.weight(1f),
+                    primary = true,
+                ) { Text("Save") }
             }
         }
         }
@@ -1240,6 +1506,95 @@ internal fun AlbumCustomizerHost(browseId: String, title: String = "") {
 private fun panelButtonColors() = androidx.compose.material3.ButtonDefaults.textButtonColors(
     contentColor = Color.White,
 )
+
+/**
+ * Pill button for the panel. Default has a tinted fill and hairline ring; [subtle] is a smaller,
+ * quieter chip for secondary actions; [primary] is the solid white call to action.
+ */
+@Composable
+private fun PanelPill(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    primary: Boolean = false,
+    subtle: Boolean = false,
+    content: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit,
+) {
+    val fill = when {
+        primary -> Color.White
+        subtle -> Color.White.copy(alpha = 0.08f)
+        else -> Color.White.copy(alpha = 0.16f)
+    }
+    val ink = if (primary) Color(0xFF1C1C1E) else Color.White
+    Row(
+        modifier = modifier
+            .heightIn(min = if (subtle) 32.dp else 38.dp)
+            .clip(CircleShape)
+            .background(fill)
+            .then(
+                if (primary || subtle) Modifier else Modifier.border(1.dp, Color.White.copy(alpha = 0.22f), CircleShape),
+            )
+            .clickable(role = androidx.compose.ui.semantics.Role.Button, onClick = onClick)
+            .padding(horizontal = if (subtle) 12.dp else 16.dp),
+        horizontalArrangement = Arrangement.Center,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        androidx.compose.runtime.CompositionLocalProvider(
+            androidx.compose.material3.LocalContentColor provides ink,
+        ) {
+            androidx.compose.material3.ProvideTextStyle(
+                androidx.compose.ui.text.TextStyle(
+                    fontSize = if (subtle) 12.5.sp else 14.sp,
+                    fontWeight = androidx.compose.ui.text.font.FontWeight.Medium,
+                ),
+            ) {
+                content()
+            }
+        }
+    }
+}
+
+@Composable
+private fun LogoMotionRow(d: AlbumCustom) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .padding(top = 8.dp)
+            .clip(RoundedCornerShape(18.dp))
+            .background(Color.White.copy(alpha = 0.08f))
+            .padding(start = 14.dp, end = 10.dp, top = 6.dp, bottom = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text("3D logo", color = Color.White, fontSize = 13.sp, modifier = Modifier.weight(1f))
+        if (d.logo3d) {
+            Row(
+                Modifier
+                    .padding(end = 10.dp)
+                    .clip(CircleShape)
+                    .background(Color.White.copy(alpha = 0.08f))
+                    .padding(2.dp),
+            ) {
+                listOf(false to "−X", true to "+X").forEach { (flip, label) ->
+                    Box(
+                        Modifier
+                            .clip(CircleShape)
+                            .background(Color.White.copy(alpha = if (d.logoFlip == flip) 0.24f else 0f))
+                            .clickable { AlbumCustomizer.draft = AlbumCustomizer.draft.copy(logoFlip = flip) }
+                            .padding(horizontal = 12.dp, vertical = 5.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(label, color = Color.White, fontSize = 12.sp)
+                    }
+                }
+            }
+        }
+        val toggle: (Boolean) -> Unit = { AlbumCustomizer.draft = AlbumCustomizer.draft.copy(logo3d = it) }
+        if (glassOn()) {
+            IosSwitch(checked = d.logo3d, onCheckedChange = toggle)
+        } else {
+            Switch(checked = d.logo3d, onCheckedChange = toggle)
+        }
+    }
+}
 
 @Composable
 private fun SavedLogoRow(current: AlbumCustom) {
@@ -1332,6 +1687,7 @@ private fun CustomSlider(
     value: Float,
     range: ClosedFloatingPointRange<Float>,
     onChange: (Float) -> Unit,
+    valueLabel: String? = null,
     onFinished: () -> Unit = {},
 ) {
     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1357,6 +1713,104 @@ private fun CustomSlider(
                 modifier = Modifier.weight(1f).height(38.dp),
             )
         }
+        if (valueLabel != null) {
+            Spacer(Modifier.width(8.dp))
+            ValueChip(valueLabel)
+        }
+    }
+}
+
+/** Fixed-width numeric readout beside a slider; with [onClick] it is a button. */
+@Composable
+private fun ValueChip(text: String, highlighted: Boolean = false, onClick: (() -> Unit)? = null) {
+    val shape = RoundedCornerShape(8.dp)
+    Box(
+        Modifier
+            .width(56.dp)
+            .height(28.dp)
+            .clip(shape)
+            .background(Color.White.copy(alpha = if (highlighted) 0.26f else 0.10f), shape)
+            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = text,
+            color = Color.White.copy(alpha = if (highlighted) 1f else 0.85f),
+            fontSize = 12.sp,
+            maxLines = 1,
+            style = androidx.compose.ui.text.TextStyle(fontFeatureSettings = "tnum"),
+        )
+    }
+}
+
+/**
+ * Position slider with a live number, a center tick on the track, and a magnetic
+ * snap to [center] (with a haptic tick). Tapping the number resets to [center].
+ */
+@Composable
+private fun PositionSlider(
+    label: String,
+    value: Float,
+    range: ClosedFloatingPointRange<Float>,
+    center: Float = 0f,
+    onChange: (Float) -> Unit,
+) {
+    val haptic = LocalHapticFeedback.current
+    val span = (range.endInclusive - range.start).coerceAtLeast(1e-3f)
+    val magnet = span * 0.03f
+    val centered = value == center
+    val move: (Float) -> Unit = { v ->
+        val next = if (abs(v - center) <= magnet) center else v
+        if (next == center && value != center) {
+            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        }
+        onChange(next)
+    }
+    val glass = glassOn()
+    val inset = if (glass) 20.dp else 10.dp
+    val tickColor = Color.White.copy(alpha = if (centered) 0.95f else 0.38f)
+    val shown = (value - center).roundToInt()
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(label, color = Color.White, fontSize = 12.sp, modifier = Modifier.width(72.dp))
+        Box(
+            Modifier
+                .weight(1f)
+                .height(40.dp)
+                .drawBehind {
+                    val f = ((center - range.start) / span).coerceIn(0f, 1f)
+                    val pad = inset.toPx()
+                    val x = pad + (size.width - pad * 2f) * f
+                    val half = 9.dp.toPx()
+                    drawLine(
+                        color = tickColor,
+                        start = Offset(x, size.height / 2f - half),
+                        end = Offset(x, size.height / 2f + half),
+                        strokeWidth = 2.dp.toPx(),
+                        cap = StrokeCap.Round,
+                    )
+                },
+            contentAlignment = Alignment.CenterStart,
+        ) {
+            if (glass) {
+                IosSlider(value = value, onValueChange = move, valueRange = range)
+            } else {
+                Slider(
+                    value = value,
+                    onValueChange = move,
+                    valueRange = range,
+                    modifier = Modifier.fillMaxWidth().height(38.dp),
+                )
+            }
+        }
+        Spacer(Modifier.width(8.dp))
+        ValueChip(
+            text = if (shown > 0) "+$shown" else "$shown",
+            highlighted = centered,
+            onClick = {
+                if (!centered) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                onChange(center)
+            },
+        )
     }
 }
 
@@ -1490,7 +1944,11 @@ private fun ColorEditor(color: Int?, onChange: (Int?) -> Unit) {
             )
         }
     }
-    TextButton(colors = panelButtonColors(), onClick = { change(null) }) {
+    PanelPill(
+        onClick = { change(null) },
+        modifier = Modifier.padding(bottom = 8.dp),
+        primary = color == null,
+    ) {
         Text(if (color == null) "Auto (active)" else "Use auto")
     }
 }

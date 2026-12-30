@@ -135,6 +135,10 @@ interface PlayerHost {
     @Composable
     fun AudioPipelineDialog(hazeState: HazeState, isPlaying: Boolean, onDismiss: () -> Unit)
 
+    /** Song info drawn inside the player, on the same glass as the readout above. */
+    @Composable
+    fun SongInfoPopup(hazeState: HazeState, song: Song, onDismiss: () -> Unit)
+
     /** Casting to a network receiver. Absent, and so never drawn, where the platform has none. */
     val castState: StateFlow<CastUi> get() = NoCast
 
@@ -269,6 +273,8 @@ interface PlayerSettingsSource {
     val hideVolumeBar: StateFlow<Boolean>
     /** Hide the device status bar while the player is up. Always false where there is none. */
     val hideStatusBar: StateFlow<Boolean>
+    /** Keep the screen awake while the player is up. */
+    val keepScreenOn: StateFlow<Boolean>
     val lastPlayerScreen: StateFlow<LastPlayerScreen>
     /** Gaya LEGACY_MESH. Bila nyala, menang atas [appleMusicBlur]. */
     val legacyMeshGradient: StateFlow<Boolean>
@@ -277,6 +283,10 @@ interface PlayerSettingsSource {
     val lyricsBlur: StateFlow<Boolean>
     /** Efek lirik LiquidFlow nyala: efek Motion dipakai. Mati: efek bawaan. */
     val liquidFlow: StateFlow<Boolean>
+    /** Animasi lirik Glow Wave. Bila nyala, mengalahkan LiquidFlow. */
+    val glowWave: StateFlow<Boolean>
+    /** Kombinasi: huruf LiquidFlow dengan glow dan fokus Lumina. */
+    val luminaFlow: StateFlow<Boolean>
     val lyricsOffsetMs: StateFlow<Int>
     /** true = satu offset lirik untuk semua lagu; false = offset per lagu. */
     val lyricsOffsetGlobal: StateFlow<Boolean>
@@ -319,6 +329,8 @@ interface PlayerSettingsSource {
     val skipCrossfadeMs: StateFlow<Long>
     /** Lama mix/crossfade yang sedang berjalan (ms), 0 bila tidak ada. */
     val mixFadeMs: StateFlow<Long>
+    /** While on, track changes use the standard transition instead of the mix one. */
+    val keepVideoMode: StateFlow<Boolean>
     /** Cover lagu tujuan selama mix/crossfade berjalan, null bila tidak ada. */
     val mixIncomingArtworkUrl: StateFlow<String?>
     /** The Automix blend in flight, for the scrubber's beat glow; null between blends. */
@@ -582,3 +594,8 @@ internal fun rememberRemoteArtworkUrl(song: Song?): String? =
 @Composable
 internal fun AudioPipelineDialog(hazeState: HazeState, isPlaying: Boolean, onDismiss: () -> Unit) =
     PlayerPlatform.host.AudioPipelineDialog(hazeState, isPlaying, onDismiss)
+
+/** The track whose info the open player should show; set by the ⋯ menu. */
+object PlayerSongInfoRequest {
+    val target = androidx.compose.runtime.mutableStateOf<Song?>(null)
+}

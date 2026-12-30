@@ -45,6 +45,9 @@ interface AppleMotionEngine {
     /** Strip bawah frame klip yang dikecilkan dan di-blur sendiri (wash dan sambungan). */
     fun buildStrip(source: ImageBitmap): MotionStrip?
 
+    /** Lapisan blur bertahap untuk cover/canvas full screen di landscape. */
+    fun buildLandscapeWash(source: ImageBitmap, aspect: Float): ImageBitmap? = null
+
     /** Campuran dua strip ([t] 0 = [from], 1 = [to]). */
     fun blendStrips(from: MotionStrip, to: MotionStrip, t: Float): MotionStrip
 
@@ -119,6 +122,15 @@ interface AppleMotionEngine {
      * [scrolledPx] dari hero setinggi [heroHeightPx]. 0 berarti tajam.
      */
     fun heroScrollBlur(scrolledPx: Float, heroHeightPx: Float, density: Density): Float = 0f
+
+    /** Blur bertahap foto/klip hero artis; null bila tidak didukung. */
+    fun heroProgressiveBlur(
+        widthPx: Float,
+        heightPx: Float,
+        artHeightPx: Float,
+        density: Density,
+        strength: Float,
+    ): androidx.compose.ui.graphics.RenderEffect? = null
 
     /**
      * Menggambar mesh sutra bergerak untuk kartu Replay di Home ke [scope] (seluruh ukurannya).

@@ -110,6 +110,44 @@ private val GLASS_RING_INSET = 0.8.dp
 private fun Color.scaleAlpha(factor: Float): Color =
     copy(alpha = (alpha * factor).coerceIn(0f, 1f))
 
+/** Kejernihan khusus popup, dipisah per tema terang dan gelap. */
+@Composable
+fun popupGlassClarity(
+    dark: Boolean = MaterialTheme.colorScheme.surface.luminance() <= 0.5f,
+): GlassClarity {
+    val flow = if (dark) AppSettings.popupGlassClarityLevelDark else AppSettings.popupGlassClarityLevel
+    val level by flow.collectAsStateWithLifecycle()
+    return GlassClarity(level)
+}
+
+/** Blur dan tint popup terpisah; efek lain tetap mengikuti pengaturan app. */
+@Composable
+fun popupGlassCustom(
+    dark: Boolean = MaterialTheme.colorScheme.surface.luminance() <= 0.5f,
+): GlassCustom {
+    val custom by AppSettings.glassCustom.collectAsStateWithLifecycle()
+    val blurFlow = if (dark) AppSettings.popupGlassBlurDark else AppSettings.popupGlassBlur
+    val tintFlow = if (dark) AppSettings.popupGlassTintDark else AppSettings.popupGlassTint
+    val blur by blurFlow.collectAsStateWithLifecycle()
+    val tint by tintFlow.collectAsStateWithLifecycle()
+    return custom.copy(blur = blur, tint = tint)
+}
+
+/** Tint yang sama dengan permukaan [liquidGlass] milik nav bar, dilebur jadi satu warna. */
+@Composable
+fun navGlassTint(
+    dark: Boolean = MaterialTheme.colorScheme.surface.luminance() <= 0.5f,
+): Color {
+    val factor = popupGlassClarity(dark).tintAlpha * popupGlassCustom(dark).tint / SURFACE_OPACITY
+    return if (dark) {
+        GLASS_DARK_BODY.scaleAlpha(factor).compositeOver(
+            Color.Black.copy(alpha = (GLASS_DARK_BODY_SHADE * factor).coerceIn(0f, 1f)),
+        )
+    } else {
+        GLASS_LIGHT_BODY.scaleAlpha(factor)
+    }
+}
+
 private fun Modifier.glassEdgeOutline(
     shape: CornerBasedShape,
     isLightTheme: Boolean,
@@ -347,6 +385,17 @@ fun Modifier.liquidGlassRim(shape: CornerBasedShape, strength: Float = 1f): Modi
  * a bright white outline round the whole card.
  */
 const val POPUP_RIM_STRENGTH = 0.45f
+
+/**
+ * Kekuatan rim kartu popup menurut tema. Di tema gelap, kilau putih atas dan bawah
+ * jauh lebih mencolok di atas player yang redup, jadi dibuat jauh lebih tipis.
+ */
+@Composable
+fun popupRimStrength(): Float =
+    if (MaterialTheme.colorScheme.surface.luminance() > 0.5f) POPUP_RIM_STRENGTH else POPUP_RIM_STRENGTH_DARK
+
+/** Kekuatan rim kartu popup dan menu di tema gelap. */
+const val POPUP_RIM_STRENGTH_DARK = 0.16f
 
 /**
  * Renders this composable as a liquid glass surface sampling [LocalAppBackdrop]:
